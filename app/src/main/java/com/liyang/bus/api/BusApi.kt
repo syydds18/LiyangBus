@@ -67,20 +67,39 @@ object BusApi {
     }
 
     // Get lines passing through a station
+    // Use search API instead of getLineBySiteIdName (which requires permission)
     suspend fun getLinesByStation(siteName: String, siteId: String): List<LineResult> {
-        val json = post("taxi/json/getLineBySiteIdName", mapOf(
-            "siteName" to siteName, "phone" to PHONE, "siteId" to siteId
+        val json = post("taxi/json/getSiteInfoBySiteName", mapOf(
+            "siteName" to siteName, "phone" to PHONE, "lineId" to ""
         ))
-        return parseLineResults(json)
+        val arr = json.optJSONArray("result") ?: return emptyList()
+        val list = mutableListOf<LineResult>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val lineId = o.optString("lineId", "")
+            val lineName = o.optString("lineName", "")
+            if (lineId.isNotEmpty() && lineName.isNotEmpty()) {
+                list.add(LineResult(
+                    lineId = lineId,
+                    lineName = lineName,
+                    siteId = o.optString("siteId", ""),
+                    distance = if (o.has("distance") && !o.isNull("distance")) o.optInt("distance") else null
+                ))
+            }
+        }
+        return list.distinctBy { it.lineId }
     }
 
     // Get line info (first/last bus, price, etc.)
     suspend fun getLineInfo(lineId: String): LineInfo {
+        if (lineId.isEmpty()) {
+            throw Exception("线路ID无效")
+        }
         val url = "taxi/json/nanda?url=" + java.net.URLEncoder.encode(
             "busLineInfo.action?lineId=$lineId&typeId=&lineName=", "UTF-8"
         )
         val json = post(url, emptyMap())
-        val arr = json.getJSONArray("result")
+        val arr = json.optJSONArray("result") ?: throw Exception("未找到线路信息")
         if (arr.length() == 0) throw Exception("线路不存在")
         val obj = arr.getJSONObject(0)
         return LineInfo(
@@ -255,13 +274,19 @@ object BusApi {
         val list = mutableListOf<StationResult>()
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
+            // Handle JSON null values - optString returns "null" string for JSON null
+            val lineIdRaw = o.optString("lineId", "")
+            val lineNameRaw = o.optString("lineName", "")
+            val lineId = if (lineIdRaw == "null" || lineIdRaw.isEmpty()) "" else lineIdRaw
+            val lineName = if (lineNameRaw == "null" || lineNameRaw.isEmpty()) "" else lineNameRaw
+
             list.add(StationResult(
-                siteId = o.optString("siteId"),
-                siteName = o.optString("siteName"),
-                lineId = o.optString("lineId"),
-                lineName = o.optString("lineName"),
-                lat = o.optDouble("lat"),
-                lon = o.optDouble("lon"),
+                siteId = o.optString("siteId", ""),
+                siteName = o.optString("siteName", ""),
+                lineId = lineId,
+                lineName = lineName,
+                lat = o.optDouble("lat", 0.0),
+                lon = o.optDouble("lon", 0.0),
                 distance = if (o.has("distance") && !o.isNull("distance")) o.optInt("distance") else null,
                 siteType = o.optString("siteType", ""),
                 boardId = o.optString("boardId", ""),

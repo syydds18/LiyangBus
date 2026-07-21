@@ -967,59 +967,93 @@ class MainActivity : AppCompatActivity() {
                     layoutNearby.addView(tv)
                 } else {
                     nearbyLoaded = true
-                    // Group by siteId to aggregate lines per station
+                    // Group by siteId to aggregate stations
                     val grouped = stations.groupBy { it.siteId }
-                    for ((siteId, stationLines) in grouped) {
-                        val first = stationLines.first()
-                        val lineCount = stationLines.size
-                        val card = createStationCard(first.siteName, lineCount, first.distance)
+                    for ((siteId, stationItems) in grouped) {
+                        val first = stationItems.first()
+                        val card = createStationCard(first.siteName, 0, first.distance)
                         var expandedContainer: LinearLayout? = null
+                        var linesLoaded = false
                         card.setOnClickListener {
                             if (expandedContainer != null) {
                                 // Collapse
                                 card.removeView(expandedContainer)
                                 expandedContainer = null
                             } else {
-                                // Expand: show lines inline
+                                // Expand: show loading then fetch lines
                                 expandedContainer = LinearLayout(this@MainActivity).apply {
                                     orientation = LinearLayout.VERTICAL
                                     setPadding(dpToPx(16), dpToPx(8), 0, 0)
                                 }
-                                for (line in stationLines) {
-                                    val lineRow = LinearLayout(this@MainActivity).apply {
-                                        orientation = LinearLayout.HORIZONTAL
-                                        gravity = Gravity.CENTER_VERTICAL
-                                        setPadding(0, dpToPx(6), 0, dpToPx(6))
-                                        isClickable = true
-                                        isFocusable = true
-                                    }
-                                    lineRow.addView(TextView(this@MainActivity).apply {
-                                        text = "🚌 ${line.lineName}"
-                                        setTextColor(ContextCompat.getColor(context, R.color.mi_orange))
-                                        textSize = 14f
-                                        val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                                        layoutParams = lp
-                                    })
-                                    if (line.distance != null) {
-                                        lineRow.addView(TextView(this@MainActivity).apply {
-                                            text = formatDistance(line.distance)
-                                            setTextColor(ContextCompat.getColor(context, R.color.mi_text_secondary))
-                                            textSize = 12f
+                                val loadingTv = TextView(this@MainActivity).apply {
+                                    text = "加载线路中..."
+                                    setTextColor(ContextCompat.getColor(context, R.color.mi_text_hint))
+                                    textSize = 13f
+                                    setPadding(0, dpToPx(8), 0, dpToPx(8))
+                                }
+                                expandedContainer!!.addView(loadingTv)
+                                card.addView(expandedContainer)
+
+                                // Fetch lines by station
+                                lifecycleScope.launch {
+                                    try {
+                                        val lines = withContext(Dispatchers.IO) {
+                                            BusApi.getLinesByStation(first.siteName, first.siteId)
+                                        }
+                                        expandedContainer?.removeAllViews()
+                                        if (lines.isEmpty()) {
+                                            expandedContainer?.addView(TextView(this@MainActivity).apply {
+                                                text = "暂无线路信息"
+                                                setTextColor(ContextCompat.getColor(context, R.color.mi_text_hint))
+                                                textSize = 13f
+                                                setPadding(0, dpToPx(8), 0, dpToPx(8))
+                                            })
+                                        } else {
+                                            for (line in lines) {
+                                                val lineRow = LinearLayout(this@MainActivity).apply {
+                                                    orientation = LinearLayout.HORIZONTAL
+                                                    gravity = Gravity.CENTER_VERTICAL
+                                                    setPadding(0, dpToPx(6), 0, dpToPx(6))
+                                                    isClickable = true
+                                                    isFocusable = true
+                                                }
+                                                lineRow.addView(TextView(this@MainActivity).apply {
+                                                    text = "🚌 ${line.lineName}"
+                                                    setTextColor(ContextCompat.getColor(context, R.color.mi_orange))
+                                                    textSize = 14f
+                                                    val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                                                    layoutParams = lp
+                                                })
+                                                if (line.distance != null) {
+                                                    lineRow.addView(TextView(this@MainActivity).apply {
+                                                        text = formatDistance(line.distance)
+                                                        setTextColor(ContextCompat.getColor(context, R.color.mi_text_secondary))
+                                                        textSize = 12f
+                                                    })
+                                                }
+                                                lineRow.setOnClickListener {
+                                                    showDirectionDialog(line.lineId, line.lineName, emptyList())
+                                                }
+                                                expandedContainer!!.addView(lineRow)
+                                                // Divider
+                                                expandedContainer!!.addView(View(this@MainActivity).apply {
+                                                    layoutParams = LinearLayout.LayoutParams(
+                                                        LinearLayout.LayoutParams.MATCH_PARENT, 1
+                                                    )
+                                                    setBackgroundColor(ContextCompat.getColor(context, R.color.mi_divider))
+                                                })
+                                            }
+                                        }
+                                    } catch (e: Exception) {
+                                        expandedContainer?.removeAllViews()
+                                        expandedContainer?.addView(TextView(this@MainActivity).apply {
+                                            text = "加载失败: ${e.message}"
+                                            setTextColor(ContextCompat.getColor(context, R.color.mi_text_hint))
+                                            textSize = 13f
+                                            setPadding(0, dpToPx(8), 0, dpToPx(8))
                                         })
                                     }
-                                    lineRow.setOnClickListener {
-                                        showDirectionDialog(line.lineId, line.lineName, stationLines)
-                                    }
-                                    expandedContainer!!.addView(lineRow)
-                                    // Divider
-                                    expandedContainer!!.addView(View(this@MainActivity).apply {
-                                        layoutParams = LinearLayout.LayoutParams(
-                                            LinearLayout.LayoutParams.MATCH_PARENT, 1
-                                        )
-                                        setBackgroundColor(ContextCompat.getColor(context, R.color.mi_divider))
-                                    })
                                 }
-                                card.addView(expandedContainer)
                             }
                         }
                         layoutNearby.addView(card)
@@ -1170,9 +1204,11 @@ class MainActivity : AppCompatActivity() {
         }
         card.addView(nameTv)
 
-        val distText = if (distance != null) " · ${formatDistance(distance)}" else ""
+        val distText = if (distance != null) formatDistance(distance) else ""
         val infoTv = TextView(this).apply {
-            text = "经过 $lineCount 条线路$distText"
+            text = if (lineCount > 0) "经过 $lineCount 条线路${if (distText.isNotEmpty()) " · $distText" else ""}"
+                   else if (distText.isNotEmpty()) "距您 $distText · 点击查看线路"
+                   else "点击查看线路"
             setTextColor(ContextCompat.getColor(context, R.color.mi_text_secondary))
             textSize = 13f
             val lp = LinearLayout.LayoutParams(
