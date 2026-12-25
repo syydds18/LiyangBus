@@ -11,8 +11,8 @@ android {
         applicationId = "com.liyang.bus"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.8.1"
+        versionCode = 3
+        versionName = "1.9.0"
     }
 
     buildTypes {

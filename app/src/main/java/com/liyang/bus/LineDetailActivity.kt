@@ -363,9 +363,9 @@ class LineDetailActivity : AppCompatActivity() {
 
         fun isPast(busTime: String): Boolean {
             return try {
-                val parts = busTime.split(" ")
-                if (parts.size >= 2) {
-                    val hm = parts[1].split(":")
+                val t = busTime.substringAfterLast(" ") // 兼容 "2026-06-22 05:40:00" 和 "05:40"
+                val hm = t.split(":")
+                if (hm.size >= 2) {
                     val h = hm[0].toInt()
                     val m = hm[1].toInt()
                     val now = java.util.Calendar.getInstance()
@@ -696,7 +696,7 @@ class LineDetailActivity : AppCompatActivity() {
             try {
                 AppLogger.log("Detail", "Refreshing bus status for lineId=$lineId stream=$stream")
                 val positions = try {
-                    withContext(Dispatchers.IO) { BusApi.getBusStatus(lineId) }
+                    withContext(Dispatchers.IO) { BusApi.getBusStatus(lineId, stream) }
                 } catch (e: Exception) {
                     AppLogger.log("Detail", "getBusStatus FAILED: ${e.message}")
                     emptyList()
