@@ -1,4 +1,4 @@
-package com.liyang.bus
+package com.liyang.bus.ui
 
 import android.annotation.SuppressLint
 import android.os.Bundle
@@ -6,6 +6,7 @@ import android.webkit.*
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import com.liyang.bus.R
 import com.liyang.bus.api.BusApi
 import com.liyang.bus.util.AppLogger
 import kotlinx.coroutines.*

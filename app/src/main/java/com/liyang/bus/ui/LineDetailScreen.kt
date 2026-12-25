@@ -1,0 +1,631 @@
+package com.liyang.bus.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.liyang.bus.api.BusApi
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.CardDefaults
+import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.ScrollBehavior
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Alarm
+import top.yukonga.miuix.kmp.icon.symbol.ArrowDown
+import top.yukonga.miuix.kmp.icon.symbol.Car
+import top.yukonga.miuix.kmp.icon.symbol.MapAlbum
+import top.yukonga.miuix.kmp.icon.symbol.Share
+import top.yukonga.miuix.kmp.icon.symbol.Starred
+import top.yukonga.miuix.kmp.icon.symbol.Timer
+import top.yukonga.miuix.kmp.overlay.OverlayDialog
+import top.yukonga.miuix.kmp.symbol.Symbol
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.PressFeedbackType
+import top.yukonga.miuix.kmp.utils.overScrollVertical
+import com.liyang.bus.ui.component.MiuixPageScaffold
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.PaddingValues as LPaddingValues
+
+/** 详情页状态（LineDetailActivity 持有，本文件只渲染） */
+data class DetailUiState(
+    val loading: Boolean = true,
+    val error: String? = null,
+    val lineInfo: BusApi.LineInfo? = null,
+    val stations: List<BusApi.LineStation> = emptyList(),
+    val stream: String = "0",
+    val selectedSiteId: String = "",
+    val busPositions: List<BusApi.BusPosition> = emptyList(),
+    val nearest: BusApi.NearestBus? = null,
+    val isFavorite: Boolean = false,
+    val reminderActive: Boolean = false,
+)
+
+@Composable
+fun LineDetailScreen(
+    state: DetailUiState,
+    onBack: () -> Unit,
+    onDirectionToggle: () -> Unit,
+    onStationClick: (siteId: String) -> Unit,
+    onFavoriteToggle: () -> Unit,
+    onShare: () -> Unit,
+    onMap: () -> Unit,
+    onReminderToggle: () -> Unit,
+    onReminderLongPress: () -> Unit,
+    onTimetable: () -> Unit,
+    timetableVisible: Boolean,
+    timetableTimes: List<BusApi.BusTimeEntry>,
+    timetableLoading: Boolean,
+    onTimetableDismiss: () -> Unit,
+    thresholdDialogVisible: Boolean,
+    reminderThreshold: Int,
+    onThresholdPick: (Int) -> Unit,
+) {
+    val info = state.lineInfo
+    MiuixPageScaffold(
+        title = info?.lineName ?: "线路详情",
+        onBack = onBack,
+        topActions = {
+            ActionIcon(
+                symbol = MiuixIcons.Symbol.Alarm,
+                contentDescription = "到站提醒",
+                active = state.reminderActive,
+                onClick = onReminderToggle,
+                onLongClick = onReminderLongPress,
+            )
+            ActionIcon(
+                symbol = MiuixIcons.Symbol.Timer,
+                contentDescription = "时刻表",
+                onClick = onTimetable,
+            )
+            ActionIcon(
+                symbol = MiuixIcons.Symbol.MapAlbum,
+                contentDescription = "路线图",
+                onClick = onMap,
+            )
+            ActionIcon(
+                symbol = MiuixIcons.Symbol.Share,
+                contentDescription = "分享",
+                onClick = onShare,
+            )
+            ActionIcon(
+                symbol = MiuixIcons.Symbol.Starred,
+                contentDescription = "收藏",
+                active = state.isFavorite,
+                onClick = onFavoriteToggle,
+            )
+        },
+    ) { padding, scrollBehavior ->
+        when {
+            state.loading -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(padding),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    InfiniteProgressIndicator()
+                }
+            }
+            state.error != null -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(padding)
+                        .padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        text = state.error!!,
+                        style = MiuixTheme.textStyles.body2,
+                        color = Color(0xFFFF4444),
+                        textAlign = TextAlign.Center,
+                    )
+                    TextButton(
+                        text = "重试",
+                        onClick = onBack,
+                        modifier = Modifier.padding(top = 16.dp),
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                    )
+                }
+            }
+            else -> {
+                val currentStream = state.stream
+                val filtered = state.stations
+                    .filter { it.stream.toString() == currentStream }
+                    .sortedBy { it.orderNo }
+                val directionText = when (currentStream) {
+                    "0" -> "▶ ${info?.startSiteName} → ${info?.endSiteName}"
+                    else -> "◀ ${info?.startSiteName1} → ${info?.endSiteName1}"
+                }
+                val firstTime = if (currentStream == "0") info?.firstTime1.orEmpty() else info?.firstTime2.orEmpty()
+                val lastTime = if (currentStream == "0") info?.lastTime1.orEmpty() else info?.lastTime2.orEmpty()
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .overScrollVertical(),
+                    contentPadding = LPaddingValues(
+                        top = padding.calculateTopPadding(),
+                        bottom = padding.calculateBottomPadding() + 16.dp,
+                    ),
+                ) {
+                    item(key = "direction") {
+                        DirectionCard(
+                            directionText = directionText,
+                            firstTime = firstTime,
+                            lastTime = lastTime,
+                            price = info?.price.orEmpty(),
+                            vehicleAmount = info?.vehicleAmount ?: 0,
+                            onClick = onDirectionToggle,
+                        )
+                    }
+                    val nearest = state.nearest
+                    if (nearest != null && state.selectedSiteId.isNotEmpty()) {
+                        item(key = "nearest") {
+                            NearestBusCard(
+                                distance = nearest.distance,
+                                stationsAway = nearest.stationsAway,
+                                comfort = state.busPositions
+                                    .find { it.siteId == state.selectedSiteId }
+                                    ?.status,
+                                reminderActive = state.reminderActive,
+                            )
+                        }
+                    }
+                    item(key = "stations-title") {
+                        Text(
+                            text = "站点（${filtered.size}）· 点击站点查该站来车",
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            modifier = Modifier.padding(start = 20.dp, top = 10.dp, bottom = 2.dp),
+                        )
+                    }
+                    items(filtered.size, key = { i -> "st-${filtered[i].siteId}-$i" }) { i ->
+                        val st = filtered[i]
+                        StationRow(
+                            station = st,
+                            orderNo = i + 1,
+                            selected = st.siteId == state.selectedSiteId,
+                            bus = state.busPositions.find { it.siteId == st.siteId },
+                            onClick = { onStationClick(st.siteId) },
+                        )
+                    }
+                }
+            }
+        }
+
+        // 弹窗必须组合在 MiuixPageScaffold 的 content 内：
+        // MUIX 的 OverlayDialog 依赖 Scaffold 提供的 LocalDialogStates 渲染，
+        // 放在 Scaffold 外时状态会注册到一个无人渲染的列表（rc04 行为）。
+        TimetableDialog(
+            visible = timetableVisible,
+            times = timetableTimes,
+            loading = timetableLoading,
+            onDismiss = onTimetableDismiss,
+        )
+        ThresholdDialog(
+            visible = thresholdDialogVisible,
+            threshold = reminderThreshold,
+            onPick = onThresholdPick,
+        )
+    }
+}
+
+// ==================== 子组件 ====================
+
+@Composable
+private fun ActionIcon(
+    symbol: top.yukonga.miuix.kmp.symbol.VariableSymbol,
+    contentDescription: String,
+    onClick: () -> Unit,
+    active: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    IconButton(onClick = onClick) {
+        if (onLongClick != null) {
+            Symbol(
+                symbol = symbol,
+                contentDescription = contentDescription,
+                tint = if (active) Color(0xFFFF6900) else MiuixTheme.colorScheme.onSurface,
+                modifier = Modifier.combinedClickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    onClick = onClick,
+                    onLongClick = onLongClick,
+                ),
+            )
+        } else {
+            Symbol(
+                symbol = symbol,
+                contentDescription = contentDescription,
+                tint = if (active) Color(0xFFFF6900) else MiuixTheme.colorScheme.onSurface,
+            )
+        }
+    }
+}
+
+/** 方向卡：点击切换去程/回程 */
+@Composable
+private fun DirectionCard(
+    directionText: String,
+    firstTime: String,
+    lastTime: String,
+    price: String,
+    vehicleAmount: Int,
+    onClick: () -> Unit,
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        onClick = onClick,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = directionText,
+                    style = MiuixTheme.textStyles.title3,
+                    color = MiuixTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                val meta = buildString {
+                    append("首班 ${firstTime.ifEmpty { "--"}}　末班 ${lastTime.ifEmpty { "--"}}")
+                    if (price.isNotEmpty()) append("　¥$price")
+                    if (vehicleAmount > 0) append("　配车 $vehicleAmount 辆")
+                }
+                Text(
+                    text = meta,
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Symbol(
+                symbol = MiuixIcons.Symbol.ArrowDown,
+                contentDescription = "切换方向",
+                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.size(16.dp).padding(start = 8.dp),
+            )
+        }
+    }
+}
+
+/** 最近一班卡 */
+@Composable
+private fun NearestBusCard(
+    distance: Int,
+    stationsAway: Int,
+    comfort: Int?,
+    reminderActive: Boolean,
+) {
+    val distText = if (distance >= 1000) String.format("%.1fkm", distance / 1000.0) else "${distance}m"
+    val comfortText = when (comfort) {
+        0 -> "🟢舒适"
+        1 -> "🟡正常"
+        2 -> "🔴拥挤"
+        else -> ""
+    }
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        colors = CardDefaults.defaultColors(color = Color(0xFFDFFAE4)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Symbol(
+                symbol = MiuixIcons.Symbol.Car,
+                contentDescription = null,
+                tint = Color(0xFF4CAF50).copy(alpha = 0.7f),
+                modifier = Modifier.size(32.dp),
+            )
+            Spacer(modifier = Modifier.size(12.dp))
+            Column {
+                Text(
+                    text = "最近一班",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+                Text(
+                    text = buildString {
+                        append("$distText · 距 $stationsAway 站")
+                        if (comfortText.isNotEmpty()) append("　$comfortText")
+                    },
+                    style = MiuixTheme.textStyles.title3,
+                    color = Color(0xFF2E7D32),
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (reminderActive) {
+                    Text(
+                        text = "🔔 到站提醒已开启",
+                        style = MiuixTheme.textStyles.footnote1,
+                        color = Color(0xFF2E7D32).copy(alpha = 0.7f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 站点行：序号 + 站名 + 车辆 chip */
+@Composable
+private fun StationRow(
+    station: BusApi.LineStation,
+    orderNo: Int,
+    selected: Boolean,
+    bus: BusApi.BusPosition?,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(
+                if (selected) MiuixTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "$orderNo",
+            style = MiuixTheme.textStyles.footnote1,
+            color = if (selected) MiuixTheme.colorScheme.primary
+            else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            modifier = Modifier.width(28.dp),
+        )
+        Text(
+            text = station.siteName,
+            style = MiuixTheme.textStyles.body1,
+            color = MiuixTheme.colorScheme.onSurface,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (bus != null) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            ) {
+                Text(
+                    text = "🚍 ${bus.carNo}",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = Color(0xFFFF6900),
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+    }
+}
+
+// ==================== 时刻表弹窗 ====================
+
+private fun formatTime(busTime: String): String {
+    val t = busTime.substringAfterLast(" ")
+    val hm = t.split(":")
+    return if (hm.size >= 2) "${hm[0]}:${hm[1]}" else t
+}
+
+private fun isPast(busTime: String): Boolean {
+    return try {
+        val t = busTime.substringAfterLast(" ")
+        val hm = t.split(":")
+        if (hm.size >= 2) {
+            val h = hm[0].toInt()
+            val m = hm[1].toInt()
+            val now = java.util.Calendar.getInstance()
+            val curH = now.get(java.util.Calendar.HOUR_OF_DAY)
+            val curM = now.get(java.util.Calendar.MINUTE)
+            h < curH || (h == curH && m < curM)
+        } else false
+    } catch (_: Exception) {
+        false
+    }
+}
+
+@Composable
+private fun TimetableDialog(
+    visible: Boolean,
+    times: List<BusApi.BusTimeEntry>,
+    loading: Boolean,
+    onDismiss: () -> Unit,
+) {
+    OverlayDialog(
+        show = visible,
+        title = "🕐 时刻表",
+        onDismissRequest = onDismiss,
+    ) {
+        if (loading) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(200.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                InfiniteProgressIndicator()
+            }
+        } else if (times.isEmpty()) {
+            Text(
+                text = "暂无时刻表数据",
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 24.dp),
+            )
+        } else {
+            val gridState = rememberLazyGridState()
+            val nextIdx = times.indexOfFirst { !isPast(it.busTime) }
+            LaunchedEffect(times) {
+                if (nextIdx > 0) {
+                    gridState.animateScrollToItem(nextIdx / 4)
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp),
+            ) {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(4),
+                    state = gridState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentPadding = LPaddingValues(4.dp),
+                ) {
+                    items(times.size) { i ->
+                        val entry = times[i]
+                        val past = isPast(entry.busTime)
+                        Box(
+                            modifier = Modifier
+                                .padding(3.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = formatTime(entry.busTime),
+                                style = MiuixTheme.textStyles.body2,
+                                color = if (past) MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                else MiuixTheme.colorScheme.primary,
+                                fontWeight = if (past) FontWeight.Normal else FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = "共 ${times.size} 班",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+        TextButton(
+            text = "关闭",
+            onClick = onDismiss,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp),
+        )
+    }
+}
+
+// ==================== 提醒阈值弹窗 ====================
+
+@Composable
+private fun ThresholdDialog(visible: Boolean, threshold: Int, onPick: (Int) -> Unit) {
+    var picked by remember { mutableStateOf(threshold) }
+    LaunchedEffect(visible) { if (visible) picked = threshold }
+    OverlayDialog(
+        show = visible,
+        title = "到站提醒阈值",
+        onDismissRequest = { onPick(threshold) },
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 4.dp)) {
+            Text(
+                text = "车辆距所选站点 N 站时提醒",
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurfaceSecondary,
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                listOf(1, 2, 3).forEach { n ->
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (picked == n) MiuixTheme.colorScheme.primary.copy(alpha = 0.15f)
+                                else MiuixTheme.colorScheme.primary.copy(alpha = 0.05f)
+                            )
+                            .clickable { picked = n }
+                            .padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "${n} 站",
+                            style = MiuixTheme.textStyles.body2,
+                            color = if (picked == n) MiuixTheme.colorScheme.primary
+                            else MiuixTheme.colorScheme.onSurface,
+                            fontWeight = if (picked == n) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                    }
+                }
+            }
+            TextButton(
+                text = "确定",
+                onClick = { onPick(picked) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+            )
+        }
+    }
+}
