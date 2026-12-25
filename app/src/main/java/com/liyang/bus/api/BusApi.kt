@@ -388,7 +388,7 @@ object BusApi {
         return s.nearest(siteId, stream)
     }
 
-    /** 剩余班次时刻表（getLinePlanAll：当天还没发走的班次） */
+    /** 当天全部班次时刻表（getLinePlanAll：服务端不按当前时间过滤，需调用方自行筛"晚于现在"的） */
     suspend fun getBusTimeList(lineId: String, stream: String): List<BusTimeEntry> {
         val json = post("/lineBus/getLinePlanAll", mapOf(
             "lineId" to lineId,

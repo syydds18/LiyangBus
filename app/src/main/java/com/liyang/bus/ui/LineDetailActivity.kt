@@ -206,6 +206,8 @@ class LineDetailActivity : AppCompatActivity() {
     private fun toggleDirection() {
         stream = if (stream == "0") "1" else "0"
         reminderNotified = false
+        // 已收藏的线路：方向 tab 切换即更新收藏方向（首页色块按此方向取下一班）
+        if (FavoritesManager.isFavorite(lineId)) FavoritesManager.setDefaultStream(lineId, stream.toIntOrNull() ?: 0)
         uiState.value = uiState.value.copy(stream = stream)
         refreshData()
     }

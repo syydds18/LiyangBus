@@ -20,6 +20,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.liyang.bus.FavoritesManager
 import com.liyang.bus.api.BusApi
+import com.liyang.bus.api.Realtime
 import com.liyang.bus.util.AppLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -235,50 +236,104 @@ class MainActivity : AppCompatActivity() {
             )
             return
         }
+        val stream = if (fav.defaultStream == 1) "1" else "0"
+        val depTitle = if (stream == "1") "回程下一班" else "去程下一班"
         uiState.value = uiState.value.copy(
             nextBus = MainNextBus(
                 hasFavorite = true,
                 lineName = fav.lineName,
                 status = "查询中…",
                 ok = true,
+                nextDepTitle = depTitle,
             )
         )
         nextBusJob = lifecycleScope.launch {
             try {
-                // 收藏线路的首末班（方向 0 用 first/last，方向 1 用 Ls 字段）
-                val row = runCatching { BusApi.lineRows().find { it.lineId == fav.lineId } }.getOrNull()
-                val isBack = fav.defaultStream == 1
-                val first = (if (isBack) row?.firstTimeLs else row?.firstTime).orEmpty()
-                    .ifEmpty { (if (isBack) row?.firstTime else row?.firstTimeLs).orEmpty() }
-                val last = (if (isBack) row?.lastTimeLs else row?.lastTime).orEmpty()
-                    .ifEmpty { (if (isBack) row?.lastTime else row?.lastTimeLs).orEmpty() }
-                val firstLast = if (first.isNotEmpty() && last.isNotEmpty()) "$first–$last" else ""
                 val stations = BusApi.getLineStations(fav.lineId)
                 val nearest = stations.minByOrNull {
                     haversineM(lat, lon, it.lat, it.lon)
                 }
                 if (nearest == null) {
                     uiState.value = uiState.value.copy(
-                        nextBus = MainNextBus(true, fav.lineName, "暂无站点数据", ok = true, firstLast = firstLast)
+                        nextBus = MainNextBus(true, fav.lineName, "暂无站点数据", ok = true,
+                            secondBus = "—", nextDepTitle = depTitle, nextDep = nextDeparture(fav.lineId, stream))
                     )
-                } else {
-                    val nb = BusApi.getNearestBus(fav.lineId, nearest.siteId, fav.defaultStream.toString())
-                    val text = if (nb != null) {
-                        "距 ${nearest.siteName} 约 ${nb.stationsAway} 站"
-                    } else {
-                        "当前无车运营"
-                    }
-                    uiState.value = uiState.value.copy(
-                        nextBus = MainNextBus(true, fav.lineName, text, ok = nb != null, firstLast = firstLast)
-                    )
+                    return@launch
                 }
+                val nb = BusApi.getNearestBus(fav.lineId, nearest.siteId, stream)
+                val text = if (nb != null) {
+                    "距 ${nearest.siteName} 约 ${nb.stationsAway} 站"
+                } else {
+                    "当前无车运营"
+                }
+                val second = secondBusInfo(fav.lineId, stream, nearest.siteId)
+                val dep = nextDeparture(fav.lineId, stream)
+                uiState.value = uiState.value.copy(
+                    nextBus = MainNextBus(true, fav.lineName, text, ok = nb != null,
+                        secondBus = second, nextDepTitle = depTitle, nextDep = dep)
+                )
             } catch (e: Exception) {
                 AppLogger.log("Main", "nextBus failed: ${e.message}")
                 uiState.value = uiState.value.copy(
-                    nextBus = MainNextBus(true, fav.lineName, "查询失败", ok = false)
+                    nextBus = MainNextBus(true, fav.lineName, "查询失败", ok = false,
+                        nextDepTitle = depTitle)
                 )
             }
         }
+    }
+
+    /**
+     * 第二辆车：同方向、用户站后方由近及远排第二的那辆。
+     * 返回 "在XX站 · 3.2km"（当前所在站 + 距用户站距离）或 "暂无后车"。
+     */
+    private suspend fun secondBusInfo(lineId: String, stream: String, siteId: String): String {
+        val s = try { Realtime.session(lineId, stream) } catch (e: Exception) { return "—" }
+        val target = siteId.toIntOrNull() ?: return "—"
+        // surplusDistance 是相对"订阅站"算的：只有订阅切到过用户站且新帧到达才可信
+        val fresh = (s.subChangedMs == 0L && s.stationSeq == siteId) ||
+            (s.subChangedMs > 0L && s.lastFrameMs >= s.subChangedMs)
+        val sorted = s.positions.mapNotNull { p ->
+            when (stream) {
+                "0" -> if (p.stationOrder in 1 until target) (target - p.stationOrder) to p else null
+                else -> if (p.stationOrder > target) (p.stationOrder - target) to p else null
+            }
+        }.sortedBy { it.first }
+        val pair = sorted.getOrNull(1) ?: return "暂无后车"
+        val (gap, second) = pair
+        val stName = s.stations.firstOrNull { it.orderNo == second.stationOrder }?.name
+            ?: s.stations.filter { it.orderNo > 0 && it.orderNo <= second.stationOrder }.maxByOrNull { it.orderNo }?.name
+        val meters = if (fresh && second.surplusDistance > 0) second.surplusDistance else gap * s.avgSpacing()
+        if (stName == null && meters <= 0) return "暂无后车"
+        val dist = if (meters >= 1000) "%.1fkm".format(meters / 1000.0) else "${meters.toInt()}m"
+        return if (stName != null) "在$stName · $dist" else dist
+    }
+
+    /**
+     * 指定方向下一班次发车时间：当天剩余班次（getLinePlanAll）里取第一个晚于当前时间的。
+     * 正好是首班时显示 "首班 HH:mm"；没有剩余班次 "今日已收班"。
+     */
+    private suspend fun nextDeparture(lineId: String, stream: String): String {
+        val list = runCatching { BusApi.getBusTimeList(lineId, stream) }.getOrNull() ?: return "—"
+        val cal = java.util.Calendar.getInstance()
+        val nowMin = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+        val times = list.mapNotNull { parseTimeMinutes(it.busTime) }
+        val next = times.filter { it >= nowMin }.minOrNull() ?: return "今日已收班"
+        val first = runCatching {
+            val row = BusApi.lineRows().find { it.lineId == lineId } ?: return@runCatching null
+            val t = if (stream == "1") row.firstTimeLs.ifEmpty { row.firstTime }
+                    else row.firstTime.ifEmpty { row.firstTimeLs }
+            parseTimeMinutes(t)
+        }.getOrNull()
+        val hhmm = "%02d:%02d".format(next / 60, next % 60)
+        return if (first != null && next == first) "首班 $hhmm" else hhmm
+    }
+
+    /** "HH:mm" → 分钟数；解析失败返回 null（容忍 "12:30" 前后带空格/日期前缀） */
+    private fun parseTimeMinutes(raw: String?): Int? {
+        if (raw.isNullOrBlank()) return null
+        val t = raw.trim().substringAfterLast(" ")
+        val m = Regex("^([01]?\\d|2[0-3]):([0-5]\\d)$").find(t) ?: return null
+        return m.groupValues[1].toInt() * 60 + m.groupValues[2].toInt()
     }
 
     private fun haversineM(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {

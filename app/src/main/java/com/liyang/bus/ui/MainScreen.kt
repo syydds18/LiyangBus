@@ -112,7 +112,12 @@ data class MainNextBus(
     val lineName: String = "",
     val status: String = "",
     val ok: Boolean = true,
-    val firstLast: String = "",
+    /** 右上小色块：第二辆车（"在XX站 · 3.2km" / "暂无后车"） */
+    val secondBus: String = "",
+    /** 右下小色块标签：去程下一班 / 回程下一班 */
+    val nextDepTitle: String = "",
+    /** 右下小色块：该方向下一班次发车时间 */
+    val nextDep: String = "",
 )
 
 data class MainUiState(
@@ -746,16 +751,13 @@ private fun StatusCardSection(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             StatCard(
-                title = "首末班",
-                status = if (state.nextBus.firstLast.isEmpty()) "—" else state.nextBus.firstLast,
+                title = "第二辆",
+                status = if (state.nextBus.secondBus.isEmpty()) "—" else state.nextBus.secondBus,
                 modifier = Modifier.weight(1f),
             )
             StatCard(
-                title = "总线路",
-                status = when {
-                    state.lineCount < 0 -> "…"
-                    else -> "${state.lineCount} 条"
-                },
+                title = if (state.nextBus.hasFavorite && state.nextBus.nextDepTitle.isNotEmpty()) state.nextBus.nextDepTitle else "下一班",
+                status = if (state.nextBus.nextDep.isEmpty()) "—" else state.nextBus.nextDep,
                 modifier = Modifier.weight(1f),
             )
         }
