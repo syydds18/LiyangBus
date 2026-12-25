@@ -40,8 +40,8 @@ import top.yukonga.miuix.kmp.theme.ThemeController
 class MainActivity : AppCompatActivity() {
 
     private val uiState = mutableStateOf(MainUiState())
-    private var aboutVisible by mutableStateOf(false)
-    private var aboutText by mutableStateOf("")
+    private var noticeUnread by mutableStateOf(false)
+    private var latestNoticeId by mutableStateOf("")
 
     // 三 Tab
     private var currentPage by mutableIntStateOf(0)
@@ -103,22 +103,31 @@ class MainActivity : AppCompatActivity() {
                     onSearchClick = {
                         startActivity(Intent(this, SearchActivity::class.java))
                     },
-                    onAbout = ::showAbout,
-                    aboutVisible = aboutVisible,
-                    aboutText = aboutText,
-                    onAboutDismiss = { aboutVisible = false },
+                    onTransferClick = {
+                        startActivity(Intent(this, TransferActivity::class.java))
+                    },
+                    noticeUnread = noticeUnread,
+                    onBellClick = {
+                        // 点铃铛进公告页：打开即视为已读，红点消除
+                        if (latestNoticeId.isNotEmpty()) {
+                            prefs().edit().putString(KEY_NOTICE_SEEN, latestNoticeId).apply()
+                            noticeUnread = false
+                        }
+                        startActivity(Intent(this, NoticeActivity::class.java))
+                    },
                 )
             }
         }
 
         uiState.value = uiState.value.copy(favorites = FavoritesManager.getFavorites())
+        checkNotice()
 
-        // 数据源连通性
+        // 数据源连通性（顺带统计线路总数给"总线路"色块）
         lifecycleScope.launch {
-            val ok = runCatching {
-                BusApi.lineRows()
-            }.isSuccess
+            val rows = runCatching { BusApi.lineRows() }.getOrNull()
+            val ok = rows != null
             uiState.value = uiState.value.copy(
+                lineCount = rows?.size ?: -1,
                 data = MainDataStatus(
                     ok = ok,
                     title = if (ok) "连接正常" else "连接失败",
@@ -142,6 +151,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // 从详情页（收藏操作）/ 搜索等返回时刷新收藏，避免"需要重启 APP 才出现"
+        uiState.value = uiState.value.copy(favorites = FavoritesManager.getFavorites())
         if (locationResolved) {
             loadNearby()
             loadNextBus()
@@ -232,13 +243,21 @@ class MainActivity : AppCompatActivity() {
         )
         nextBusJob = lifecycleScope.launch {
             try {
+                // 收藏线路的首末班（方向 0 用 first/last，方向 1 用 Ls 字段）
+                val row = runCatching { BusApi.lineRows().find { it.lineId == fav.lineId } }.getOrNull()
+                val isBack = fav.defaultStream == 1
+                val first = (if (isBack) row?.firstTimeLs else row?.firstTime).orEmpty()
+                    .ifEmpty { (if (isBack) row?.firstTime else row?.firstTimeLs).orEmpty() }
+                val last = (if (isBack) row?.lastTimeLs else row?.lastTime).orEmpty()
+                    .ifEmpty { (if (isBack) row?.lastTime else row?.lastTimeLs).orEmpty() }
+                val firstLast = if (first.isNotEmpty() && last.isNotEmpty()) "$first–$last" else ""
                 val stations = BusApi.getLineStations(fav.lineId)
                 val nearest = stations.minByOrNull {
                     haversineM(lat, lon, it.lat, it.lon)
                 }
                 if (nearest == null) {
                     uiState.value = uiState.value.copy(
-                        nextBus = MainNextBus(true, fav.lineName, "暂无站点数据", ok = true)
+                        nextBus = MainNextBus(true, fav.lineName, "暂无站点数据", ok = true, firstLast = firstLast)
                     )
                 } else {
                     val nb = BusApi.getNearestBus(fav.lineId, nearest.siteId, fav.defaultStream.toString())
@@ -248,7 +267,7 @@ class MainActivity : AppCompatActivity() {
                         "当前无车运营"
                     }
                     uiState.value = uiState.value.copy(
-                        nextBus = MainNextBus(true, fav.lineName, text, ok = nb != null)
+                        nextBus = MainNextBus(true, fav.lineName, text, ok = nb != null, firstLast = firstLast)
                     )
                 }
             } catch (e: Exception) {
@@ -306,18 +325,28 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    // ==================== 关于 ====================
+    // ==================== 公告（铃铛 + 红点） ====================
 
-    private fun showAbout() {
-        aboutText = buildString {
-            append("溧阳公交 v2.0.1\n\n")
-            append("实时公交查询应用，数据来自「溧阳e行」。\n\n")
-            append("· 附近站点 / 线路搜索\n")
-            append("· 实时车辆位置（WebSocket 推送）\n")
-            append("· 最近一班车（距离 + 剩余站数）\n")
-            append("· 双向发班时刻表\n\n")
-            append("v2.0.1：布局重排 — 三 Tab（首页/收藏/路线图）+ 液态玻璃底部胶囊 + 沉浸式顶栏")
+    companion object {
+        private const val PREFS_NAME = "ly_bus_prefs"
+        private const val KEY_NOTICE_SEEN = "notice_last_seen_id"
+    }
+
+    private fun prefs() = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+
+    /** 拉最新公告，与本地"已读 id"比对，决定是否亮红点 */
+    private fun checkNotice() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val latest = runCatching { BusApi.getNoticeList(1, 1).firstOrNull() }.getOrNull()
+            if (latest != null) {
+                latestNoticeId = latest.id
+                val seen = prefs().getString(KEY_NOTICE_SEEN, "") ?: ""
+                val unread = latest.id.isNotEmpty() && latest.id != seen
+                withContext(Dispatchers.Main) {
+                    noticeUnread = unread
+                }
+                AppLogger.log("Main", "notice latest=${latest.id} seen=$seen unread=$unread")
+            }
         }
-        aboutVisible = true
     }
 }

@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -183,6 +184,7 @@ fun LineDetailScreen(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
+                        .nestedScroll(scrollBehavior.nestedScrollConnection)
                         .overScrollVertical(),
                     contentPadding = LPaddingValues(
                         top = padding.calculateTopPadding(),
@@ -198,6 +200,37 @@ fun LineDetailScreen(
                             vehicleAmount = info?.vehicleAmount ?: 0,
                             onClick = onDirectionToggle,
                         )
+                    }
+                    // 当前所在站提示（#4）：点任意站点即可切换"当前站"
+                    if (state.selectedSiteId.isNotEmpty()) {
+                        item(key = "at-station") {
+                            val atName = state.stations
+                                .find { it.siteId == state.selectedSiteId }
+                                ?.siteName
+                            if (atName != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 24.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "📍",
+                                        style = MiuixTheme.textStyles.footnote1,
+                                        modifier = Modifier.padding(end = 4.dp),
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append("所在站：").append(atName).append(" · 点任意站点切换")
+                                        },
+                                        style = MiuixTheme.textStyles.footnote1,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
                     }
                     val nearest = state.nearest
                     if (nearest != null && state.selectedSiteId.isNotEmpty()) {
@@ -237,11 +270,20 @@ fun LineDetailScreen(
         // 弹窗必须组合在 MiuixPageScaffold 的 content 内：
         // MUIX 的 OverlayDialog 依赖 Scaffold 提供的 LocalDialogStates 渲染，
         // 放在 Scaffold 外时状态会注册到一个无人渲染的列表（rc04 行为）。
+        val dialogDirection = when (state.stream) {
+            "0" -> (state.lineInfo?.startSiteName ?: "").let {
+                if (it.isEmpty()) "" else "去程"
+            }
+            else -> (state.lineInfo?.startSiteName1 ?: "").let {
+                if (it.isEmpty()) "" else "回程"
+            }
+        }
         TimetableDialog(
             visible = timetableVisible,
             times = timetableTimes,
             loading = timetableLoading,
             onDismiss = onTimetableDismiss,
+            directionText = dialogDirection,
         )
         ThresholdDialog(
             visible = thresholdDialogVisible,
@@ -262,12 +304,13 @@ private fun ActionIcon(
     onLongClick: (() -> Unit)? = null,
 ) {
     val interaction = remember { MutableInteractionSource() }
+    val activeTint = MiuixTheme.colorScheme.primary
     IconButton(onClick = onClick) {
         if (onLongClick != null) {
             Symbol(
                 symbol = symbol,
                 contentDescription = contentDescription,
-                tint = if (active) Color(0xFFFF6900) else MiuixTheme.colorScheme.onSurface,
+                tint = if (active) activeTint else MiuixTheme.colorScheme.onSurface,
                 modifier = Modifier.combinedClickable(
                     interactionSource = interaction,
                     indication = null,
@@ -279,7 +322,7 @@ private fun ActionIcon(
             Symbol(
                 symbol = symbol,
                 contentDescription = contentDescription,
-                tint = if (active) Color(0xFFFF6900) else MiuixTheme.colorScheme.onSurface,
+                tint = if (active) activeTint else MiuixTheme.colorScheme.onSurface,
             )
         }
     }
@@ -330,12 +373,6 @@ private fun DirectionCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Symbol(
-                symbol = MiuixIcons.Symbol.ArrowDown,
-                contentDescription = "切换方向",
-                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier.size(16.dp).padding(start = 8.dp),
-            )
         }
     }
 }
@@ -430,7 +467,7 @@ private fun StationRow(
         )
         Text(
             text = station.siteName,
-            style = MiuixTheme.textStyles.body2,
+            style = MiuixTheme.textStyles.body1,
             color = MiuixTheme.colorScheme.onSurface,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             modifier = Modifier.weight(1f),
@@ -447,7 +484,7 @@ private fun StationRow(
                 Text(
                     text = "🚍 ${bus.carNo}",
                     style = MiuixTheme.textStyles.footnote1,
-                    color = Color(0xFFFF6900),
+                    color = MiuixTheme.colorScheme.primary,
                     fontWeight = FontWeight.Medium,
                 )
             }
@@ -480,16 +517,28 @@ private fun isPast(busTime: String): Boolean {
     }
 }
 
+/** busTime（"YYYY-MM-DD HH:mm:ss"）→ 当日分钟数，解析失败返回 null */
+private fun timeToMinutes(busTime: String): Int? {
+    return try {
+        val t = busTime.substringAfterLast(" ")
+        val hm = t.split(":")
+        if (hm.size >= 2) hm[0].toInt() * 60 + hm[1].toInt() else null
+    } catch (_: Exception) {
+        null
+    }
+}
+
 @Composable
 private fun TimetableDialog(
     visible: Boolean,
     times: List<BusApi.BusTimeEntry>,
     loading: Boolean,
     onDismiss: () -> Unit,
+    directionText: String = "",
 ) {
     OverlayDialog(
         show = visible,
-        title = "🕐 时刻表",
+        title = if (directionText.isNotEmpty()) "🕐 时刻表 · $directionText" else "🕐 时刻表",
         onDismissRequest = onDismiss,
     ) {
         if (loading) {
@@ -512,47 +561,59 @@ private fun TimetableDialog(
             )
         } else {
             val gridState = rememberLazyGridState()
-            val nextIdx = times.indexOfFirst { !isPast(it.busTime) }
+            val now = java.util.Calendar.getInstance()
+            val nowMin = now.get(java.util.Calendar.HOUR_OF_DAY) * 60 + now.get(java.util.Calendar.MINUTE)
+            // 距当前时间最近的班次（绝对分钟差最小），夜里全过完则取末班
+            val closestIdx = times.indices
+                .mapNotNull { i -> timeToMinutes(times[i].busTime)?.let { m -> i to Math.abs(m - nowMin) } }
+                .minByOrNull { it.second }?.first ?: -1
             LaunchedEffect(times) {
-                if (nextIdx > 0) {
-                    gridState.animateScrollToItem(nextIdx / 4)
+                if (closestIdx > 0) {
+                    gridState.animateScrollToItem(closestIdx / 4)
                 }
             }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 420.dp),
-            ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // 高度自适应：网格按内容撑开（上限 360dp 后内部滚动），短时刻表不再留大段空白
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(4),
                     state = gridState,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f),
+                        .heightIn(max = 360.dp),
                     contentPadding = LPaddingValues(4.dp),
                 ) {
                     items(times.size) { i ->
                         val entry = times[i]
                         val past = isPast(entry.busTime)
+                        val isClosest = i == closestIdx
                         Box(
                             modifier = Modifier
                                 .padding(3.dp)
                                 .clip(RoundedCornerShape(6.dp))
+                                .background(if (isClosest) MiuixTheme.colorScheme.primary else Color.Transparent)
                                 .padding(vertical = 8.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = formatTime(entry.busTime),
-                                style = MiuixTheme.textStyles.body2,
-                                color = if (past) MiuixTheme.colorScheme.onSurfaceVariantSummary
-                                else MiuixTheme.colorScheme.primary,
-                                fontWeight = if (past) FontWeight.Normal else FontWeight.Medium,
+                                style = if (isClosest) MiuixTheme.textStyles.body1 else MiuixTheme.textStyles.body2,
+                                color = when {
+                                    isClosest -> MiuixTheme.colorScheme.onPrimary
+                                    past -> MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                    else -> MiuixTheme.colorScheme.primary
+                                },
+                                fontWeight = when {
+                                    isClosest -> FontWeight.Bold
+                                    past -> FontWeight.Normal
+                                    else -> FontWeight.Medium
+                                },
                             )
                         }
                     }
                 }
+                val closestLabel = if (closestIdx >= 0) "最近一班 ${formatTime(times[closestIdx].busTime)}　·　" else ""
                 Text(
-                    text = "共 ${times.size} 班",
+                    text = "${closestLabel}共 ${times.size} 班",
                     style = MiuixTheme.textStyles.footnote1,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     modifier = Modifier

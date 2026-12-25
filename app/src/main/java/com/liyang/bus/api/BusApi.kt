@@ -4,11 +4,16 @@ import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.suspendCoroutine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.withContext
 
 /**
  * 溧阳公交数据 API —— 新版后端 https://www.ly-xing.com/lygjcx
@@ -53,6 +58,12 @@ object BusApi {
     @Volatile private var stationsCache: List<StationRow>? = null
     @Volatile private var stationsCacheAt: Long = 0
     private const val CACHE_TTL_MS = 3_600_000L // 1h
+
+    /** App 启动时注入（BusApp.onCreate），供索引落盘缓存定位 filesDir */
+    @Volatile private var appFilesDir: File? = null
+    fun init(context: android.content.Context) {
+        appFilesDir = context.applicationContext.filesDir
+    }
 
     /** toRoute：全部线路（~175 条），含起讫站和首末班时间 */
     internal suspend fun lineRows(): List<LineRow> {
@@ -394,6 +405,451 @@ object BusApi {
             if (t.isNotBlank()) list.add(BusTimeEntry(siteId = "", siteName = "", busTime = t))
         }
         return list
+    }
+
+    // ========== v2.1 新增 ==========
+
+    /** 站点页数据：该站所有途经线路 + 每条线实时车辆（toLineSearch） */
+    data class StationLine(
+        val lineId: String, val lineName: String,
+        val lineStart: String, val lineEnd: String,
+        val firstTime: String, val lastTime: String,
+        val nextBusText: String,   // "距X站" / "N辆车运行" / ""
+        val isFav: Boolean
+    )
+
+    data class StationGroup(
+        val stationName: String,
+        val distanceM: Int?,
+        val lines: List<StationLine>
+    )
+
+    /**
+     * 站名 → 该站全部线路 + 实时。
+     * 数据源：本地换乘索引（toRoute × toLineDetails4Detail2New，7 天缓存）。
+     * 原 toLineSearch 的 key 参数已被服务端弃用（返回固定 5 个站），
+     * searchStationAll 空 key 也只剩 109 站子集，均不可用。
+     */
+    suspend fun getStationGroups(stationName: String): List<StationGroup> {
+        if (stationName.isBlank()) return emptyList()
+        val seqs = loadTransferIndex()
+        val rows = lineRows()
+        val rowById = rows.associateBy { it.lineId }
+        // 收集途经该站的所有线路（同一线路去重，保留首个命中方向）
+        val seen = LinkedHashSet<String>()
+        val hits = mutableListOf<Triple<String, String, Int>>() // lineId, dir, 站序(0-based)
+        for (s in seqs) {
+            val i = s.stations.indexOf(stationName)
+            if (i >= 0 && seen.add(s.lineId)) hits.add(Triple(s.lineId, s.dir, i))
+        }
+        if (hits.isEmpty()) return emptyList()
+        val lines = withContext(Dispatchers.IO) {
+            hits.map { (lineId, dir, idx) ->
+                async {
+                    val seq = seqs.first { it.lineId == lineId && it.dir == dir }
+                    val row = rowById[lineId]
+                    val text = try {
+                        val nb = getNearestBus(lineId, (idx + 1).toString(), dir)
+                        when {
+                            nb == null || nb.stationsAway <= 0 -> ""
+                            else -> "距${nb.stationsAway}站"
+                        }
+                    } catch (_: Exception) {
+                        ""
+                    }
+                    StationLine(
+                        lineId = lineId,
+                        lineName = row?.lineName ?: (lineId + "路"),
+                        lineStart = seq.stations.first(),
+                        lineEnd = seq.stations.last(),
+                        firstTime = row?.firstTime ?: "",
+                        lastTime = row?.lastTime ?: "",
+                        nextBusText = text,
+                        isFav = try {
+                            com.liyang.bus.FavoritesManager.isFavorite(lineId)
+                        } catch (_: Exception) {
+                            false
+                        }
+                    )
+                }
+            }.awaitAll()
+        }
+        return listOf(StationGroup(stationName = stationName, distanceM = null, lines = lines))
+    }
+
+    /** busMessage: {车号:{surplusStationNum..}} → 最近一辆"距N站"，无车则"N辆车运行" */
+    private fun parseBusMessage(bm: JSONObject?): String {
+        if (bm == null || bm.length() == 0) return ""
+        var minStops = Int.MAX_VALUE
+        var vehicles = 0
+        bm.keys().asSequence().forEach { k ->
+            val o = bm.optJSONObject(k) ?: return@forEach
+            vehicles++
+            val s = o.optInt("surplusStationNum", -1)
+            if (s >= 0) minStops = minOf(minStops, s)
+        }
+        return when {
+            minStops < Int.MAX_VALUE -> "下一班 距${minStops}站"
+            vehicles > 0 -> "${vehicles}辆车运行中"
+            else -> ""
+        }
+    }
+
+    /**
+     * 全天时刻表（toLineDetails4Detail2New 的 linePipePlansToday / Back）。
+     * 与 getBusTimeList（剩余班次）不同：这是当天全部班次，夜里也有数据。
+     * upDown "0" 去程 / "1" 回程。
+     */
+    suspend fun getFullTimetable(lineId: String, upDown: String): List<BusTimeEntry> {
+        val json = post("/lineBus/toLineDetails4Detail2New", mapOf(
+            "lineId" to lineId,
+            "userNo" to "anonymous",
+            "lat" to CITY_LAT,
+            "lng" to CITY_LNG,
+            "stationName" to "",
+            "upOrDownStr" to upDown
+        ))
+        val arr = if (upDown == "1") json.optJSONArray("linePipePlansTodayBack")
+            else json.optJSONArray("linePipePlansToday")
+            ?: json.optJSONArray("linePipePlansToday")
+            ?: return emptyList()
+        val list = mutableListOf<BusTimeEntry>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val t = o.optString("planArriveTime", "")
+            if (t.isNotBlank()) list.add(BusTimeEntry(siteId = "", siteName = "", busTime = t))
+        }
+        return list
+    }
+
+    /** 公告（溧阳行服务大厅同一接口）：title + HTML 内容 + 日期 */
+    data class Notice(
+        val id: String, val title: String, val createTime: String,
+        val content: String, val imagePath: String, val readCount: Int
+    )
+
+    /** 通知列表（noticeType=4 线路调整通知，服务端固定返回最新 5 条），按时间倒序 */
+    suspend fun getNoticeList(pageNum: Int = 1, pageSize: Int = 5): List<Notice> {
+        val json = post("/notice/getNoticeListPage", mapOf(
+            "pageNum" to pageNum.toString(),
+            "pageSize" to pageSize.toString(),
+            "noticeType" to "4"
+        ))
+        val data = json.optJSONObject("data") ?: return emptyList()
+        val arr = data.optJSONArray("records") ?: data.optJSONArray("list") ?: return emptyList()
+        val list = mutableListOf<Notice>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (o.optInt("isPublish", 0) != 1) continue
+            list.add(
+                Notice(
+                    id = o.optString("id", ""),
+                    title = o.optString("title", "").ifEmpty {
+                        o.optString("noticeContent", "").substringAfterLast("</p>").trim()
+                            .takeIf { it.isNotBlank() } ?: "公告"
+                    },
+                    createTime = o.optString("createTime", ""),
+                    content = o.optString("noticeContent", ""),
+                    imagePath = o.optString("imagePath", ""),
+                    readCount = o.optInt("readCount", 0)
+                )
+            )
+        }
+        return list
+    }
+
+    /** 站点名候选（客户端联想：全量站点表 + 本地换乘索引站名，prefix 包含匹配） */
+    suspend fun stationNameCandidates(prefix: String): List<String> {
+        val names = LinkedHashSet<String>()
+        try {
+            allStations().map { it.name }.filter { it.isNotEmpty() }.forEach { names.add(it) }
+        } catch (_: Exception) {
+        }
+        // searchStationAll 空 key 现只返回子集；换乘索引已在内存时补全（不触发构建，联想不能等 350 个请求）
+        transferIndex?.let { idx ->
+            if (System.currentTimeMillis() - transferIndexAt < TRANSFER_INDEX_TTL_MS) {
+                idx.flatMap { it.stations }.filter { it.isNotEmpty() }.forEach { names.add(it) }
+            }
+        }
+        val all = names.toList()
+        return if (prefix.isBlank()) {
+            all.sorted().take(8)
+        } else {
+            all.filter { it.contains(prefix) }.sorted().take(8)
+        }
+    }
+
+    // ========== 换乘路线规划（客户端计算，#6） ==========
+    // 溧阳行 searchTransit 已 404 下线，改用本地全量线路索引自行计算：
+    // toRoute 拿全部线路 → toLineDetails4Detail2New 逐线拿双向站点序 → 缓存 7 天。
+
+    data class TransferLeg(
+        val lineId: String, val lineName: String,
+        val fromStation: String, val toStation: String,
+        val stops: Int
+    )
+
+    data class TransferRoute(
+        val legs: List<TransferLeg>,
+        val totalStops: Int,
+        val transferStation: String?,   // null = 直达
+        val estMinutes: Int = 0,        // 预估耗时（站数×3 + 5/10/15，同旧版口径）
+        val transferStations: List<String> = emptyList()
+    )
+
+    private data class LineDirSeq(
+        val lineId: String, val lineName: String, val dir: String,
+        val stations: List<String>   // 按 orderNo 升序的站名
+    )
+
+    private const val TRANSFER_INDEX_TTL_MS = 7L * 24 * 3600 * 1000
+
+    @Volatile private var transferIndex: List<LineDirSeq>? = null
+    @Volatile private var transferIndexAt: Long = 0
+
+    /** 读取（或重建）换乘索引。默认落盘 7 天（filesDir/transfer_index.json）。 */
+    private suspend fun loadTransferIndex(cacheFile: File? = appFilesDir?.let { File(it, "transfer_index.json") }): List<LineDirSeq> {
+        transferIndex?.let {
+            if (System.currentTimeMillis() - transferIndexAt < TRANSFER_INDEX_TTL_MS) return it
+        }
+        // 1) 磁盘缓存
+        if (cacheFile != null && cacheFile.exists()) {
+            try {
+                val json = org.json.JSONObject(cacheFile.readText())
+                val builtAt = json.optLong("builtAt", 0)
+                if (System.currentTimeMillis() - builtAt < TRANSFER_INDEX_TTL_MS) {
+                    val arr = json.optJSONArray("seqs")
+                    val list = mutableListOf<LineDirSeq>()
+                    for (i in 0 until (arr?.length() ?: 0)) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val st = o.optJSONArray("stations") ?: continue
+                        val names = (0 until st.length()).map { st.optString(it, "") }.filter { it.isNotEmpty() }
+                        list.add(LineDirSeq(
+                            lineId = o.optString("lineId"),
+                            lineName = o.optString("lineName"),
+                            dir = o.optString("dir"),
+                            stations = names
+                        ))
+                    }
+                    if (list.isNotEmpty()) {
+                        transferIndex = list
+                        transferIndexAt = System.currentTimeMillis()
+                        return list
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        // 2) 重建：全部线路 × 双向站点序（并发 10）
+        val rows = lineRows()
+        val list = withContext(Dispatchers.IO) {
+            val out = java.util.Collections.synchronizedList(mutableListOf<LineDirSeq>())
+            rows.chunked(10).forEach { chunk ->
+                chunk.map { row ->
+                    async {
+                        for (dir in listOf("0", "1")) {
+                            try {
+                                val stationName = if (dir == "1") row.firstLs.ifEmpty { row.first } else row.first
+                                val json = post("/lineBus/toLineDetails4Detail2New", mapOf(
+                                    "lineId" to row.lineId,
+                                    "userNo" to "anonymous",
+                                    "lat" to CITY_LAT,
+                                    "lng" to CITY_LNG,
+                                    "stationName" to stationName,
+                                    "upOrDownStr" to dir
+                                ))
+                                val arr = json.optJSONArray("lineStationBeans") ?: continue
+                                val names = (0 until arr.length())
+                                    .mapNotNull { i ->
+                                        val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                                        (o.optInt("orderNo", i + 1) to o.optString("name", "")).takeIf { it.second.isNotEmpty() }
+                                    }
+                                    .sortedBy { it.first }
+                                    .map { it.second }
+                                if (names.size >= 2) {
+                                    out.add(LineDirSeq(row.lineId, row.lineName, dir, names))
+                                }
+                            } catch (_: Exception) {
+                                // 单方向失败跳过
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+            out
+        }
+        transferIndex = list
+        transferIndexAt = System.currentTimeMillis()
+        // 3) 落盘
+        if (cacheFile != null) {
+            try {
+                val obj = org.json.JSONObject()
+                obj.put("builtAt", System.currentTimeMillis())
+                val a = org.json.JSONArray()
+                list.forEach { s ->
+                    val o = org.json.JSONObject()
+                    o.put("lineId", s.lineId)
+                    o.put("lineName", s.lineName)
+                    o.put("dir", s.dir)
+                    val st = org.json.JSONArray()
+                    s.stations.forEach { st.put(it) }
+                    o.put("stations", st)
+                    a.put(o)
+                }
+                obj.put("seqs", a)
+                cacheFile.writeText(obj.toString())
+            } catch (_: Exception) {
+            }
+        }
+        return list
+    }
+
+    /**
+     * 换乘规划：
+     * 直达 = 同线路同方向同时包含起终点（起点序 < 终点序）；
+     * 一次换乘 = 线路 A 含起点、线路 B 含终点，且 A 上起点之后的站 ∩ B 上终点之前的站 非空。
+     */
+    suspend fun planTransfer(from: String, to: String, cacheFile: File? = null): List<TransferRoute> {
+        if (from.isBlank() || to.isBlank() || from == to) return emptyList()
+        val seqs = loadTransferIndex(cacheFile)
+        if (seqs.isEmpty()) return emptyList()
+
+        val routes = mutableListOf<TransferRoute>()
+
+        // 每个 seq 中起点/终点的序号
+        data class Hit(val seq: LineDirSeq, val idx: Int)
+        val fromHits = mutableListOf<Hit>()
+        val toHits = mutableListOf<Hit>()
+        for (s in seqs) {
+            val fi = s.stations.indexOf(from)
+            if (fi >= 0) fromHits.add(Hit(s, fi))
+            val ti = s.stations.indexOf(to)
+            if (ti >= 0) toHits.add(Hit(s, ti))
+        }
+
+        // 直达
+        for (fh in fromHits) {
+            val th = toHits.firstOrNull { it.seq === fh.seq && it.idx > fh.idx } ?: continue
+            val stops = th.idx - fh.idx
+            routes.add(TransferRoute(
+                legs = listOf(TransferLeg(
+                    lineId = fh.seq.lineId, lineName = fh.seq.lineName,
+                    fromStation = from, toStation = to, stops = stops
+                )),
+                totalStops = stops,
+                transferStation = null,
+                estMinutes = stops * 3 + 5
+            ))
+        }
+
+        // 一次换乘：A（含起点）× B（含终点），A≠B，换乘站 T：T 在 A 的起点之后、B 的终点之前
+        for (fh in fromHits) {
+            val listA = fh.seq.stations
+            val aAfter = listA.subList(fh.idx + 1, listA.size)
+            if (aAfter.isEmpty()) continue
+            val aSet = aAfter.toHashSet()
+            for (th in toHits) {
+                if (th.seq === fh.seq) continue
+                // B 上终点之前各站 → name → idx（取首次出现）
+                val bBefore = HashMap<String, Int>()
+                for (i in 0 until th.idx) {
+                    bBefore.putIfAbsent(th.seq.stations[i], i)
+                }
+                var bestT: String? = null
+                var bestAi = 0
+                var bestBi = 0
+                var bestCost = Int.MAX_VALUE
+                for (i in fh.idx + 1 until listA.size) {
+                    val t = listA[i]
+                    val bi = bBefore[t] ?: continue
+                    val cost = (i - fh.idx) + (th.idx - bi)
+                    if (cost < bestCost) {
+                        bestCost = cost
+                        bestT = t
+                        bestAi = i
+                        bestBi = bi
+                    }
+                }
+                if (bestT != null) {
+                    routes.add(TransferRoute(
+                        legs = listOf(
+                            TransferLeg(
+                                lineId = fh.seq.lineId, lineName = fh.seq.lineName,
+                                fromStation = from, toStation = bestT, stops = bestAi - fh.idx
+                            ),
+                            TransferLeg(
+                                lineId = th.seq.lineId, lineName = th.seq.lineName,
+                                fromStation = bestT, toStation = to, stops = th.idx - bestBi
+                            )
+                        ),
+                        totalStops = bestCost,
+                        transferStation = bestT,
+                        estMinutes = bestCost * 3 + 10
+                    ))
+                }
+            }
+        }
+
+        // 两次换乘兜底（同旧版 1.9.1：仅当直达/一次换乘无结果时计算）
+        // A(含起点) → T1 换 M → T2 换 B(含终点)，全程同方向
+        if (routes.isEmpty() && fromHits.isNotEmpty() && toHits.isNotEmpty()) {
+            // 站名 → 该站所在的 (seq, 序号) 列表
+            val stationMap = HashMap<String, MutableList<Pair<LineDirSeq, Int>>>()
+            for (s in seqs) {
+                for ((i, n) in s.stations.withIndex()) {
+                    stationMap.getOrPut(n) { mutableListOf() }.add(s to i)
+                }
+            }
+            // 每条终点线路：终点之前 站名 → 序号
+            val toBeforeMaps = toHits.map { th ->
+                val m2 = HashMap<String, Int>()
+                for (i in 0 until th.idx) m2.putIfAbsent(th.seq.stations[i], i)
+                th to m2
+            }
+            val seen = HashSet<String>()
+            for (fh in fromHits) {
+                val listA = fh.seq.stations
+                for (i1 in fh.idx + 1 until listA.size) {
+                    val t1 = listA[i1]
+                    val midSeqs = stationMap[t1]?.filter { it.first !== fh.seq } ?: continue
+                    for ((m, mi) in midSeqs) {
+                        val listM = m.stations
+                        for (i2 in mi + 1 until listM.size) {
+                            val t2 = listM[i2]
+                            if (t2 == from || t2 == to) continue
+                            for ((th, bBefore) in toBeforeMaps) {
+                                if (th.seq === m || th.seq === fh.seq) continue
+                                val bi = bBefore[t2] ?: continue
+                                val cost = (i1 - fh.idx) + (i2 - mi) + (th.idx - bi)
+                                val key = "${fh.seq.lineId}|$t1|${m.lineId}|$t2|${th.seq.lineId}"
+                                if (!seen.add(key)) continue
+                                routes.add(TransferRoute(
+                                    legs = listOf(
+                                        TransferLeg(
+                                            lineId = fh.seq.lineId, lineName = fh.seq.lineName,
+                                            fromStation = from, toStation = t1, stops = i1 - fh.idx
+                                        ),
+                                        TransferLeg(
+                                            lineId = m.lineId, lineName = m.lineName,
+                                            fromStation = t1, toStation = t2, stops = i2 - mi
+                                        ),
+                                        TransferLeg(
+                                            lineId = th.seq.lineId, lineName = th.seq.lineName,
+                                            fromStation = t2, toStation = to, stops = th.idx - bi
+                                        )
+                                    ),
+                                    totalStops = cost,
+                                    transferStation = t1,
+                                    estMinutes = cost * 3 + 15,
+                                    transferStations = listOf(t1, t2)
+                                ))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return routes.sortedBy { it.totalStops }.take(20)
     }
 
     // ========== 工具 ==========

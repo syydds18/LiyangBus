@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -18,12 +19,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -53,6 +56,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.liyang.bus.FavLine
 import com.liyang.bus.FavoritesManager
 import com.liyang.bus.api.BusApi
+import com.liyang.bus.api.MapTileProxy
 import com.liyang.bus.util.AppLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -62,15 +66,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
+import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.basic.rememberTopAppBarState
 import top.yukonga.miuix.kmp.glass.GlassNavigationBar
@@ -78,13 +81,13 @@ import top.yukonga.miuix.kmp.glass.GlassNavigationItem
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.ArrowDown
 import top.yukonga.miuix.kmp.icon.symbol.Car
-import top.yukonga.miuix.kmp.icon.symbol.Info
 import top.yukonga.miuix.kmp.icon.symbol.HomeScreen
 import top.yukonga.miuix.kmp.icon.symbol.Location
 import top.yukonga.miuix.kmp.icon.symbol.MapAlbum
+import top.yukonga.miuix.kmp.icon.symbol.Notifications
 import top.yukonga.miuix.kmp.icon.symbol.Search
 import top.yukonga.miuix.kmp.icon.symbol.Starred
-import top.yukonga.miuix.kmp.overlay.OverlayDialog
+import top.yukonga.miuix.kmp.icon.symbol.SwapSmallWindows
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.symbol.Symbol
 import top.yukonga.miuix.kmp.symbol.VariableSymbol
@@ -109,6 +112,7 @@ data class MainNextBus(
     val lineName: String = "",
     val status: String = "",
     val ok: Boolean = true,
+    val firstLast: String = "",
 )
 
 data class MainUiState(
@@ -119,6 +123,7 @@ data class MainUiState(
     val nearby: List<BusApi.StationResult> = emptyList(),
     val favorites: List<FavLine> = emptyList(),
     val nextBus: MainNextBus = MainNextBus(),
+    val lineCount: Int = -1,
 )
 
 private val StatusGreen = Color(0xFF4CAF50)
@@ -126,7 +131,6 @@ private val StatusOrange = Color(0xFFFF9800)
 private val StatusGreenBg = Color(0xFFDFFAE4)
 private val StatusOrangeBg = Color(0xFFFFE5E3)
 private val TextPrimaryColor = Color(0xFF2F3A32)
-private val ChipOrange = Color(0xFFFF6900)
 
 // ==================== 底部三 Tab ====================
 
@@ -161,10 +165,9 @@ fun MainScreen(
     onFavoritesChange: (List<FavLine>) -> Unit,
     onNearbyClick: () -> Unit,
     onSearchClick: () -> Unit,
-    onAbout: () -> Unit,
-    aboutVisible: Boolean,
-    aboutText: String,
-    onAboutDismiss: () -> Unit,
+    onTransferClick: () -> Unit,
+    noticeUnread: Boolean,
+    onBellClick: () -> Unit,
 ) {
     val pagerState = rememberPagerState(initialPage = currentPage, pageCount = { 3 })
     val topAppBarState = rememberTopAppBarState()
@@ -172,7 +175,9 @@ fun MainScreen(
     val backdrop = rememberBlurBackdrop(enableBlur = true)
     val scope = rememberCoroutineScope()
 
-    Scaffold(
+    // 外层 Box：铃铛必须画在 Scaffold 之上（Scaffold topBar 会盖住 content 内的 overlay）
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
         topBar = {
             BlurredBar(backdrop, blurActive = true) {
                 TopAppBar(
@@ -210,7 +215,7 @@ fun MainScreen(
                         onFavoriteClick = onFavoriteClick,
                         onNearbyClick = onNearbyClick,
                         onSearchClick = onSearchClick,
-                        onAbout = onAbout,
+                        onTransferClick = onTransferClick,
                         onMapTab = { scope.launch { pagerState.animateScrollToPage(2) } },
                     )
                     1 -> FavoritesTab(
@@ -223,9 +228,49 @@ fun MainScreen(
                     2 -> GlobalMapTab(onLineClick = onStationLineClick)
                 }
             }
+        }
+    }
+    // 顶栏右上角：公告铃铛（有未读时红点）——外层 Box 内、Scaffold 之上
+    BellOverlay(noticeUnread = noticeUnread, onClick = onBellClick)
+}
+}
 
-            // MUIX OverlayDialog 必须组合在 Scaffold content 内才能渲染（rc04 行为）
-            AboutDialog(visible = aboutVisible, text = aboutText, onDismiss = onAboutDismiss)
+/** 顶栏右上角铃铛：叠在 Scaffold 之上（同 MiuixPageScaffold 的 topActions 做法） */
+@Composable
+private fun BellOverlay(noticeUnread: Boolean, onClick: () -> Unit) {
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopEnd,
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(top = statusBarTop + 2.dp)
+                .padding(end = 6.dp),
+        ) {
+        IconButton(
+            onClick = onClick,
+            modifier = Modifier.size(40.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Symbol(
+                    symbol = MiuixIcons.Symbol.Notifications,
+                    contentDescription = "通知",
+                    tint = MiuixTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(22.dp),
+                )
+                if (noticeUnread) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 0.dp, end = 0.dp)
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFE53935)),
+                    )
+                }
+            }
+        }
         }
     }
 }
@@ -277,7 +322,7 @@ private fun HomeTab(
     onFavoriteClick: (FavLine) -> Unit,
     onNearbyClick: () -> Unit,
     onSearchClick: () -> Unit,
-    onAbout: () -> Unit,
+    onTransferClick: () -> Unit,
     onMapTab: () -> Unit,
 ) {
     LazyColumn(
@@ -295,7 +340,6 @@ private fun HomeTab(
             StatusCardSection(
                 state = state,
                 onNextBusClick = { state.favorites.firstOrNull()?.let(onFavoriteClick) },
-                onNearbyClick = onNearbyClick,
             )
         }
 
@@ -312,14 +356,14 @@ private fun HomeTab(
                     startAction = { EntryIcon(MiuixIcons.Symbol.Search) },
                 )
                 ArrowPreference(
+                    title = "换乘路线规划",
+                    onClick = onTransferClick,
+                    startAction = { EntryIcon(MiuixIcons.Symbol.SwapSmallWindows) },
+                )
+                ArrowPreference(
                     title = "线路地图",
                     onClick = onMapTab,
                     startAction = { EntryIcon(MiuixIcons.Symbol.MapAlbum) },
-                )
-                ArrowPreference(
-                    title = "关于应用",
-                    onClick = onAbout,
-                    startAction = { EntryIcon(MiuixIcons.Symbol.Info) },
                 )
             }
         }
@@ -358,18 +402,6 @@ private fun HomeTab(
                     )
                 }
             }
-        }
-
-        // ⑤ 页脚
-        item(key = "footer") {
-            Text(
-                text = "溧阳公交 v2.0.1 · 数据来自溧阳e行",
-                style = MiuixTheme.textStyles.footnote1,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 12.dp),
-            )
         }
     }
 }
@@ -448,7 +480,7 @@ private fun FavoritesTab(
                         Symbol(
                             symbol = MiuixIcons.Symbol.Starred,
                             contentDescription = null,
-                            tint = ChipOrange,
+                            tint = MiuixTheme.colorScheme.primary,
                             modifier = Modifier.size(20.dp),
                         )
                         Spacer(modifier = Modifier.size(12.dp))
@@ -465,12 +497,6 @@ private fun FavoritesTab(
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                             )
                         }
-                        Symbol(
-                            symbol = MiuixIcons.Symbol.ArrowDown,
-                            contentDescription = null,
-                            tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            modifier = Modifier.size(16.dp),
-                        )
                     }
                 }
             }
@@ -491,6 +517,7 @@ private fun streamLabel(stream: Int): String = when (stream) {
 private fun GlobalMapTab(onLineClick: (lineId: String, lineName: String, siteId: String) -> Unit) {
     val context = LocalContext.current
     val webRef = remember { java.util.concurrent.atomic.AtomicReference<WebView?>(null) }
+    val tileScope = rememberCoroutineScope()
     var webReady by remember { mutableStateOf(false) }
     var pushed by remember { mutableStateOf(false) }
 
@@ -517,6 +544,24 @@ private fun GlobalMapTab(onLineClick: (lineId: String, lineName: String, siteId:
                     @JavascriptInterface
                     fun onLineClicked(lineCode: String, lineName: String) {
                         onLineClick(lineCode, lineName, "")
+                    }
+
+                    /** 瓦片请求：OkHttp 拉取后回注 base64（绕开 WebView 网络栈） */
+                    @JavascriptInterface
+                    fun requestTile(z: Int, x: Int, y: Int) {
+                        tileScope.launch(Dispatchers.IO) {
+                            val b64 = MapTileProxy.fetchBase64(z, x, y)
+                            if (b64 != null) {
+                                val id = "$z-$x-$y"
+                                val web = webRef.get() ?: return@launch
+                                web.post {
+                                    web.evaluateJavascript(
+                                        "window.__setTile && window.__setTile('$id', 'data:image/png;base64,$b64')",
+                                        null
+                                    )
+                                }
+                            }
+                        }
                     }
                 }, "AndroidBridge")
                 webViewClient = object : WebViewClient() {
@@ -579,34 +624,63 @@ private fun globalMapHtml(): String = """
 <link rel="stylesheet" href="leaflet.css"/>
 <script src="leaflet.js"></script>
 <style>
-    html,body { height:100%; margin:0; padding:0; background:#111; }
-    #map { position:fixed; top:0; left:0; right:0; bottom:0; background:#111; }
-    .leaflet-container { background:#111; font-family:sans-serif; }
+    html,body { height:100%; margin:0; padding:0; background:#35383e; }
+    #map { position:fixed; top:0; left:0; right:0; bottom:0; background:#35383e; }
+    .leaflet-container { background:#35383e; font-family:sans-serif; }
+    .zoom-ctl { position:fixed; right:14px; bottom:30px; z-index:1100; display:flex; flex-direction:column; }
+    .zoom-ctl button { width:46px; height:46px; margin-top:8px; border-radius:13px;
+        border:1px solid rgba(255,255,255,0.22); background:rgba(38,40,46,0.92);
+        color:#fff; font-size:26px; line-height:1; }
+    .zoom-ctl button:active { background:rgba(70,74,84,0.95); }
+    .zoom-ctl button:first-child { margin-top:0; }
     .line-label { background:transparent; border:none; box-shadow:none;
-        color:#ddd; font-size:11px; white-space:nowrap; text-shadow:0 0 3px #000,0 0 3px #000; }
-    .you-label { background:#FF6900; color:#fff; border-radius:8px;
-        padding:1px 6px; font-size:11px; font-weight:bold; border:none; }
+        color:#eee; font-size:13px; font-weight:600; white-space:nowrap; text-shadow:0 0 3px #000,0 0 3px #000; }
+    .you-label { background:rgba(20,20,20,0.9); color:#fff; border-radius:8px;
+        padding:2px 8px; font-size:13px; font-weight:bold; border:1px solid rgba(255,255,255,0.5); }
+    .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(0.95) contrast(0.9) saturate(0.5); }
 </style>
 </head>
 <body>
 <div id="map"></div>
+<div class="zoom-ctl">
+    <button id="zoomIn" type="button">+</button>
+    <button id="zoomOut" type="button">−</button>
+</div>
 <script>
 console.log('PAGE_START');
 </script>
 <script>
 console.log('LEAFLET_TYPE=' + (typeof L));
-var map = L.map('map', { zoomControl: true }).setView([31.548, 119.477], 12);
-L.tileLayer('https://webrd0{1,2,3,4}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}', {
-    maxZoom: 18, subdomains: '1234'
-}).addTo(map);
+var map = L.map('map', { zoomControl: false }).setView([31.548, 119.477], 12);
+document.getElementById('zoomIn').addEventListener('click', function() { map.zoomIn(); });
+document.getElementById('zoomOut').addEventListener('click', function() { map.zoomOut(); });
+// 瓦片走 Kotlin OkHttp 代理（绕开 WebView 网络栈，防公司网 QUIC 失败整图黑）
+var ProxyLayer = L.TileLayer.extend({
+    createTile: function(coords) {
+        var tile = L.DomUtil.create('img', 'leaflet-tile');
+        tile.width = 256; tile.height = 256;
+        var id = coords.z + '-' + coords.x + '-' + coords.y;
+        tile.setAttribute('data-tid', id);
+        tile.onload = function() { L.DomUtil.addClass(tile, 'leaflet-tile-loaded'); };
+        try { AndroidBridge.requestTile(coords.z, coords.x, coords.y); } catch(e) {}
+        return tile;
+    }
+});
+new ProxyLayer({ maxZoom: 18, minZoom: 9, subdomains: '1234', noWrap: true }).addTo(map);
+window.__setTile = function(id, dataUri) {
+    var el = document.querySelector('.leaflet-tile[data-tid="' + id + '"]');
+    if (el && !el.getAttribute('src')) el.setAttribute('src', dataUri);
+};
 var layer = L.layerGroup().addTo(map);
 var allBounds = null;
+var LINE_COLORS = ['#E8E8E8','#90CAF9','#A5D6A7','#FFCC80','#CE93D8','#F48FB1','#80DEEA','#FFF176'];
 window.__pushGlobalData = function(data) {
     var lines = data.lines || [];
     console.log('PUSH_CALLED lines=' + lines.length);
-    lines.forEach(function(l) {
+    lines.forEach(function(l, li) {
         var pts = l.points.map(function(p) { return [p[0], p[1]]; });
-        var pl = L.polyline(pts, { color: '#FF6900', weight: 3, opacity: 0.75 });
+        var color = LINE_COLORS[li % LINE_COLORS.length];
+        var pl = L.polyline(pts, { color: color, weight: 3, opacity: 0.8 });
         pl.addTo(layer);
         pl.on('click', function() { AndroidBridge.onLineClicked(l.lineCode, l.lineName); });
         var mid = pts[Math.floor(pts.length / 2)];
@@ -645,7 +719,6 @@ window.__pushGlobalData = function(data) {
 private fun StatusCardSection(
     state: MainUiState,
     onNextBusClick: () -> Unit,
-    onNearbyClick: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -669,19 +742,17 @@ private fun StatusCardSection(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             StatCard(
-                title = "位置",
-                status = state.locationLabel,
-                alert = !state.locationOk,
+                title = "首末班",
+                status = if (state.nextBus.firstLast.isEmpty()) "—" else state.nextBus.firstLast,
                 modifier = Modifier.weight(1f),
             )
             StatCard(
-                title = "附近站点",
+                title = "总线路",
                 status = when {
-                    state.nearbyCount < 0 -> "…"
-                    else -> "${state.nearbyCount} 个"
+                    state.lineCount < 0 -> "…"
+                    else -> "${state.lineCount} 条"
                 },
                 modifier = Modifier.weight(1f),
-                onClick = onNearbyClick,
             )
         }
     }
@@ -766,10 +837,9 @@ private fun StatCard(
     alert: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
+    // 无按压反馈：该卡片点不进去，不给任何反馈（用户明确要求）
     Card(
         modifier = modifier.fillMaxWidth(),
-        pressFeedbackType = PressFeedbackType.Tilt,
-        onClick = onClick ?: { /* Feedback only */ },
     ) {
         Column(
             modifier = Modifier
@@ -784,7 +854,7 @@ private fun StatCard(
             )
             Text(
                 text = status,
-                style = MiuixTheme.textStyles.body2,
+                style = MiuixTheme.textStyles.title3,
                 color = if (alert) StatusOrange else MiuixTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
@@ -863,7 +933,7 @@ private fun FavoriteLineRow(
             Symbol(
                 symbol = MiuixIcons.Symbol.Car,
                 contentDescription = null,
-                tint = ChipOrange,
+                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 modifier = Modifier.size(20.dp),
             )
             Spacer(modifier = Modifier.size(12.dp))
@@ -884,12 +954,6 @@ private fun FavoriteLineRow(
                     )
                 }
             }
-            Symbol(
-                symbol = MiuixIcons.Symbol.ArrowDown,
-                contentDescription = null,
-                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier.size(16.dp),
-            )
         }
     }
 }
@@ -926,22 +990,12 @@ private fun StationCard(
                         fontWeight = FontWeight.Medium,
                     )
                     Text(
-                        text = buildString {
-                            append("${site.distance ?: 0}m 外")
-                            append(" · ")
-                            append(if (expanded) "收起" else "点击查看线路")
-                        },
+                        text = "${site.distance ?: 0}m 外",
                         style = MiuixTheme.textStyles.footnote1,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         modifier = Modifier.padding(top = 2.dp),
                     )
                 }
-                Symbol(
-                    symbol = MiuixIcons.Symbol.ArrowDown,
-                    contentDescription = null,
-                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    modifier = Modifier.size(16.dp),
-                )
             }
             if (expanded) {
                 Spacer(modifier = Modifier.height(8.dp))
@@ -952,26 +1006,27 @@ private fun StationCard(
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
                 } else {
-                    Row(
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         lines.forEach { line ->
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f))
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                    ) { onLineClick(line.lineId, line.lineName) }
-                                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                            // 线路胶囊：您是哪位领导"常用查询"同款（小 Card，surfaceContainerHighest 底）
+                            Card(
+                                onClick = { onLineClick(line.lineId, line.lineName) },
+                                cornerRadius = 18.dp,
+                                insideMargin = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+                                colors = CardDefaults.defaultColors(
+                                    color = MiuixTheme.colorScheme.surfaceContainerHighest,
+                                    contentColor = MiuixTheme.colorScheme.onSurface,
+                                ),
                             ) {
                                 Text(
                                     text = line.lineName,
-                                    style = MiuixTheme.textStyles.body2,
-                                    color = ChipOrange,
-                                    fontWeight = FontWeight.Medium,
+                                    style = MiuixTheme.textStyles.footnote1,
+                                    color = MiuixTheme.colorScheme.onSurface,
+                                    maxLines = 1,
                                 )
                             }
                         }
@@ -982,29 +1037,4 @@ private fun StationCard(
     }
 }
 
-// ==================== 关于弹窗 ====================
-
-@Composable
-private fun AboutDialog(visible: Boolean, text: String, onDismiss: () -> Unit) {
-    OverlayDialog(
-        show = visible,
-        title = "关于应用",
-        onDismissRequest = onDismiss,
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 4.dp)) {
-            Text(
-                text = text,
-                style = MiuixTheme.textStyles.body2,
-                color = MiuixTheme.colorScheme.onSurfaceSecondary,
-            )
-            TextButton(
-                text = "确定",
-                onClick = onDismiss,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 12.dp),
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-            )
-        }
-    }
-}
+// ==================== （关于应用已按需求移除） ====================

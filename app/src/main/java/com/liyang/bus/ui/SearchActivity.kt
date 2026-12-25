@@ -30,6 +30,7 @@ class SearchActivity : AppCompatActivity() {
     private val query = mutableStateOf("")
     private val searching = mutableStateOf(false)
     private val results = mutableStateOf<List<BusApi.StationResult>>(emptyList())
+    private val stationGroups = mutableStateOf<List<BusApi.StationGroup>>(emptyList())
     private var searchJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -54,6 +55,7 @@ class SearchActivity : AppCompatActivity() {
                     query = query.value,
                     searching = searching.value,
                     results = results.value,
+                    stationGroups = stationGroups.value,
                     onQueryChange = ::onQueryChange,
                     onLineClick = { lineId, lineName, siteId ->
                         startActivity(
@@ -62,6 +64,13 @@ class SearchActivity : AppCompatActivity() {
                                 putExtra("lineName", lineName)
                                 putExtra("stream", "0")
                                 putExtra("siteId", siteId)
+                            }
+                        )
+                    },
+                    onStationClick = { stationName ->
+                        startActivity(
+                            Intent(this, StationActivity::class.java).apply {
+                                putExtra("stationName", stationName)
                             }
                         )
                     },
@@ -75,6 +84,7 @@ class SearchActivity : AppCompatActivity() {
         searchJob?.cancel()
         if (value.isBlank()) {
             results.value = emptyList()
+            stationGroups.value = emptyList()
             searching.value = false
             return
         }
@@ -89,13 +99,21 @@ class SearchActivity : AppCompatActivity() {
         if (q.isEmpty()) return
         searching.value = true
         searchJob = lifecycleScope.launch {
+            // 线路/站点结果 与 站点页数据 并行拉取
             val r = try {
                 BusApi.search(q)
             } catch (e: Exception) {
                 AppLogger.log("Search", "search failed: ${e.message}")
                 emptyList()
             }
+            val sg = try {
+                BusApi.getStationGroups(q)
+            } catch (e: Exception) {
+                AppLogger.log("Search", "stationGroups failed: ${e.message}")
+                emptyList()
+            }
             results.value = r
+            stationGroups.value = sg
             searching.value = false
         }
     }

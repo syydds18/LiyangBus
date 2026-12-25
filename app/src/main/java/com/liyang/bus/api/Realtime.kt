@@ -29,7 +29,9 @@ data class GpsPos(
     val surplusStationNum: Int,
     val surplusDistance: Double,
     val loadrate: Int,
-    val personNum: Int
+    val personNum: Int,
+    /** 完整车牌号（接口 vehicleId/vehicleCode 字段，如"苏D09512"）；空时回退用 buscode */
+    val vehicleId: String = ""
 )
 
 /** 线路站点（来自 toLineDetails4Detail2New 的 lineStationBeans） */
@@ -101,7 +103,8 @@ class RealtimeSession(
                     surplusStationNum = o.optInt("surplusStationNum", 0),
                     surplusDistance = o.optDouble("surplusDistance", 0.0),
                     loadrate = o.optInt("loadrate", 0),
-                    personNum = o.optInt("personNum", 0)
+                    personNum = o.optInt("personNum", 0),
+                    vehicleId = o.optString("vehicleId").ifEmpty { o.optString("vehicleCode") }
                 )
             )
         }
@@ -233,7 +236,7 @@ class RealtimeSession(
             ?: stations.filter { it.orderNo > 0 && it.orderNo <= p.stationOrder }
                 .maxByOrNull { it.orderNo }
         BusApi.BusPosition(
-            carNo = p.buscode,
+            carNo = p.vehicleId.ifEmpty { p.buscode },
             siteId = st?.siteId ?: p.stationOrder.toString(),
             siteName = st?.name ?: "",
             stream = upDown,

@@ -58,6 +58,21 @@
             android:label="搜索"
             android:parentActivityName=".ui.MainActivity" />
 
+        <activity
+            android:name=".ui.StationActivity"
+            android:label="站点"
+            android:parentActivityName=".ui.SearchActivity" />
+
+        <activity
+            android:name=".ui.TransferActivity"
+            android:label="换乘路线规划"
+            android:parentActivityName=".ui.MainActivity" />
+
+        <activity
+            android:name=".ui.NoticeActivity"
+            android:label="公告"
+            android:parentActivityName=".ui.MainActivity" />
+
         <service
             android:name=".service.FloatingWindowService"
             android:exported="false" />

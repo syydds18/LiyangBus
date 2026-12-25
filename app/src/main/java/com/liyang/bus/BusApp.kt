@@ -1,6 +1,7 @@
 package com.liyang.bus
 
 import android.app.Application
+import com.liyang.bus.api.BusApi
 import com.liyang.bus.util.AppLogger
 import com.liyang.bus.util.NotificationHelper
 import java.io.PrintWriter
@@ -20,6 +21,7 @@ class BusApp : Application() {
         }
 
         AppLogger.init(this)
+        BusApi.init(this)
         FavoritesManager.init(this)
         NotificationHelper.init(this)
     }

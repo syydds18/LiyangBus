@@ -48,6 +48,8 @@ class LineDetailActivity : AppCompatActivity() {
     private var timetableVisible by mutableStateOf(false)
     private var timetableTimes by mutableStateOf<List<BusApi.BusTimeEntry>>(emptyList())
     private var timetableLoading by mutableStateOf(false)
+    // 全天时刻表按方向缓存：同一方向二次打开不重新请求（消除"卡一下"）
+    private val timetableCache = HashMap<String, List<BusApi.BusTimeEntry>>()
     // 提醒阈值弹窗
     private var thresholdDialogVisible by mutableStateOf(false)
 
@@ -252,16 +254,36 @@ class LineDetailActivity : AppCompatActivity() {
 
     private fun showTimetable() {
         timetableVisible = true
+        // 缓存命中：秒开，无网络请求（切换方向后换方向时同样秒开）
+        timetableCache[stream]?.let {
+            timetableTimes = it
+            timetableLoading = false
+            return
+        }
         timetableLoading = true
+        timetableTimes = emptyList()
         lifecycleScope.launch {
+            // 主数据源：toLineDetails4Detail2New 的全天班次（64 班/方向，夜里有数据）
+            // 旧数据源 getLinePlanAll（剩余班次）深夜返回空，且响应慢
             val times = try {
-                withContext(Dispatchers.IO) { BusApi.getBusTimeList(lineId, stream) }
+                withContext(Dispatchers.IO) { BusApi.getFullTimetable(lineId, if (stream == "1") "1" else "0") }
             } catch (e: Exception) {
-                AppLogger.log("Detail", "getBusTimeList FAILED: ${e.message}")
+                AppLogger.log("Detail", "getFullTimetable FAILED: ${e.message}")
                 emptyList()
             }
+            val final = if (times.isNotEmpty()) {
+                times
+            } else {
+                // 兜底：剩余班次
+                try {
+                    withContext(Dispatchers.IO) { BusApi.getBusTimeList(lineId, stream) }
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+            if (final.isNotEmpty()) timetableCache[stream] = final
             if (timetableVisible) {
-                timetableTimes = times
+                timetableTimes = final
                 timetableLoading = false
             }
         }
