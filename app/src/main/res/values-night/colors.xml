@@ -7,7 +7,7 @@
 
     <!-- 背景色 -->
     <color name="mi_bg">#1A1A1A</color>
-    <color name="mi_bg_dark">#121212</color>
+    <color name="mi_bg_dark">#000000</color>
 
     <!-- 卡片 -->
     <color name="mi_card">#2A2A2A</color>

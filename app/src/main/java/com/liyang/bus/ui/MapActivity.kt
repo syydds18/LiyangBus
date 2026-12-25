@@ -2,38 +2,86 @@ package com.liyang.bus.ui
 
 import android.annotation.SuppressLint
 import android.os.Bundle
-import android.webkit.*
-import android.widget.TextView
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
-import com.liyang.bus.R
 import com.liyang.bus.api.BusApi
 import com.liyang.bus.util.AppLogger
-import kotlinx.coroutines.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Car
+import top.yukonga.miuix.kmp.symbol.Symbol
+import top.yukonga.miuix.kmp.theme.ColorSchemeMode
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.theme.ThemeController
+import com.liyang.bus.ui.component.MiuixPageScaffold
 
+/**
+ * 路线图（v2.0.1 重构）：
+ * - MiuixPageScaffold 壳：毛玻璃顶栏（返回 + 标题 + 切换方向）
+ * - 地图体：Leaflet WebView（原逻辑保留）
+ * - 底部：MUIX 站点列表浮层卡（序号+站名+实时车，点站点地图平移）
+ */
 class MapActivity : AppCompatActivity() {
-
-    private lateinit var webView: WebView
-    private lateinit var tvTitle: TextView
-    private lateinit var btnDirection: TextView
 
     private var lineId: String = ""
     private var lineName: String = ""
     private var stream: String = "0"
 
-    private var stations: List<BusApi.LineStation> = emptyList()
-    private var busPositions: List<BusApi.BusPosition> = emptyList()
+    private val stations = mutableStateOf<List<BusApi.LineStation>>(emptyList())
+    private val busPositions = mutableStateOf<List<BusApi.BusPosition>>(emptyList())
+    private val updatedLabel = mutableStateOf("")
+
     private var lineInfo: BusApi.LineInfo? = null
     private var pageLoaded = false
     private var dataReady = false
     private var mapRendered = false
     private var refreshJob: Job? = null
+    private var webViewRef: WebView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_map)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
 
         lineId = intent.getStringExtra("lineId") ?: ""
         lineName = intent.getStringExtra("lineName") ?: ""
@@ -41,94 +89,127 @@ class MapActivity : AppCompatActivity() {
 
         AppLogger.log("Map", "onCreate lineId=$lineId lineName=$lineName stream=$stream")
 
-        initViews()
-        setupWebView()
+        setContent {
+            val baseStyles = MiuixTheme.textStyles
+            val scaledStyles = baseStyles.copy(
+                headline1 = baseStyles.headline1.copy(fontSize = 16.sp),
+                body2 = baseStyles.body2.copy(fontSize = 13.sp),
+            )
+            MiuixTheme(
+                controller = ThemeController(colorSchemeMode = ColorSchemeMode.System),
+                textStyles = scaledStyles,
+            ) {
+                val isLight = !isSystemInDarkTheme()
+                WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightStatusBars = isLight
+                WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightNavigationBars = isLight
+
+                MiuixPageScaffold(
+                    title = "$lineName 路线图",
+                    onBack = { finish() },
+                    topActions = {
+                        TextButton(
+                            text = "切换方向",
+                            onClick = {
+                                stream = if (stream == "0") "1" else "0"
+                                AppLogger.log("Map", "Direction switched to stream=$stream")
+                                loadData()
+                            },
+                        )
+                    },
+                ) { padding, _ ->
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        MapWebView()
+                        StationListOverlay(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(
+                                    start = 12.dp,
+                                    end = 12.dp,
+                                    bottom = padding.calculateBottomPadding() + 8.dp,
+                                ),
+                        )
+                    }
+                }
+            }
+        }
+
         loadData()
     }
 
-    private fun initViews() {
-        tvTitle = findViewById(R.id.tvTitle)
-        btnDirection = findViewById(R.id.btnDirection)
-        tvTitle.text = "$lineName - 地图"
-        findViewById<android.view.View>(R.id.btnBack).setOnClickListener { finish() }
-        btnDirection.setOnClickListener {
-            stream = if (stream == "0") "1" else "0"
-            AppLogger.log("Map", "Direction switched to stream=$stream")
-            loadData()
-        }
-    }
+    // ==================== 地图 WebView ====================
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun setupWebView() {
-        webView = findViewById(R.id.webView)
-        webView.settings.javaScriptEnabled = true
-        webView.settings.domStorageEnabled = true
-        webView.settings.allowFileAccess = true
-        webView.settings.allowContentAccess = true
-        webView.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-
-        webView.webChromeClient = object : WebChromeClient() {
-            override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-                consoleMessage?.let {
-                    AppLogger.log("MapJS", "${it.messageLevel()}: ${it.message()}")
+    @Composable
+    private fun MapWebView() {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    webViewRef = this
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.allowContentAccess = true
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onConsoleMessage(consoleMessage: android.webkit.ConsoleMessage?): Boolean {
+                            consoleMessage?.let { AppLogger.log("MapJS", "${it.messageLevel()}: ${it.message()}") }
+                            return true
+                        }
+                    }
+                    addJavascriptInterface(object {
+                        @JavascriptInterface
+                        fun onMapReady() {
+                            pageLoaded = true
+                            runOnUiThread {
+                                if (dataReady) pushDataToMap()
+                            }
+                        }
+                    }, "AndroidBridge")
+                    webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            super.onPageFinished(view, url)
+                            pageLoaded = true
+                            if (dataReady) pushDataToMap()
+                        }
+                    }
+                    loadDataWithBaseURL(
+                        "file:///android_asset/leaflet/",
+                        getMapHtml(),
+                        "text/html",
+                        "UTF-8",
+                        null
+                    )
                 }
-                return true
-            }
-        }
-
-        webView.addJavascriptInterface(object {
-            @JavascriptInterface
-            fun onMapReady() {
-                AppLogger.log("Map", "JS reports map ready!")
-                pageLoaded = true
-                runOnUiThread {
-                    if (dataReady) pushDataToMap()
-                }
-            }
-        }, "AndroidBridge")
-
-        webView.webViewClient = object : WebViewClient() {
-            override fun onPageFinished(view: WebView?, url: String?) {
-                super.onPageFinished(view, url)
-                pageLoaded = true
-                if (dataReady) pushDataToMap()
-            }
-        }
-
-        webView.loadDataWithBaseURL(
-            "file:///android_asset/leaflet/",
-            getMapHtml(),
-            "text/html",
-            "UTF-8",
-            null
+            },
+            onRelease = { it.destroy() },
         )
     }
 
+    // ==================== 数据 ====================
+
     private fun loadData() {
+        refreshJob?.cancel()
         lifecycleScope.launch {
             try {
-                val stList = try {
-                    withContext(Dispatchers.IO) { BusApi.getLineStations(lineId) }
-                } catch (e: Exception) { emptyList() }
-                stations = stList
+                val stList = withContext(Dispatchers.IO) { BusApi.getLineStations(lineId) }
+                stations.value = stList
 
-                val info = lineInfo ?: try {
-                    withContext(Dispatchers.IO) { BusApi.getLineInfo(lineId) }
-                } catch (e: Exception) { null }
-                if (info != null) lineInfo = info
+                val info = lineInfo ?: withContext(Dispatchers.IO) {
+                    runCatching { BusApi.getLineInfo(lineId) }.getOrNull()
+                }
+                lineInfo = info
 
-                val positions = try {
-                    withContext(Dispatchers.IO) { BusApi.getBusStatus(lineId) }
-                } catch (e: Exception) { emptyList() }
-                busPositions = positions
+                val positions = withContext(Dispatchers.IO) {
+                    runCatching { BusApi.getBusStatus(lineId) }.getOrDefault(emptyList())
+                }
+                busPositions.value = positions
 
                 AppLogger.log("Map", "Got ${stList.size} stations, ${positions.size} buses")
                 dataReady = true
                 if (pageLoaded) {
                     pushDataToMap()
                 } else {
-                    webView.postDelayed({ if (pageLoaded && !mapRendered) pushDataToMap() }, 1000)
-                    webView.postDelayed({ if (pageLoaded && !mapRendered) pushDataToMap() }, 3000)
+                    webViewRef?.postDelayed({ if (pageLoaded && !mapRendered) pushDataToMap() }, 1000)
+                    webViewRef?.postDelayed({ if (pageLoaded && !mapRendered) pushDataToMap() }, 3000)
                 }
                 startAutoRefresh()
             } catch (e: Exception) {
@@ -145,7 +226,7 @@ class MapActivity : AppCompatActivity() {
                 if (!isActive) break
                 try {
                     val positions = withContext(Dispatchers.IO) { BusApi.getBusStatus(lineId) }
-                    busPositions = positions
+                    busPositions.value = positions
                     pushDataToMap()
                 } catch (e: Exception) {
                     AppLogger.log("Map", "refresh ERROR: ${e.message}")
@@ -155,18 +236,16 @@ class MapActivity : AppCompatActivity() {
     }
 
     private fun pushDataToMap() {
-        val filteredStations = stations.filter { it.stream.toString() == stream }
-            .sortedBy { it.orderNo }
-        val stationList = if (filteredStations.isEmpty()) stations.sortedBy { it.orderNo } else filteredStations
-
+        val all = stations.value
+        val filteredStations = all.filter { it.stream.toString() == stream }.sortedBy { it.orderNo }
+        val stationList = if (filteredStations.isEmpty()) all.sortedBy { it.orderNo } else filteredStations
         if (stationList.isEmpty()) return
 
         val currentStreamName = getCurrentStreamName()
-        val filteredBuses = busPositions.filter {
+        val filteredBuses = busPositions.value.filter {
             it.stream == currentStreamName || it.stream == stream
         }
 
-        // API returns GCJ-02 coordinates, same as AMap tiles - no conversion needed
         val stationsArr = JSONArray()
         for (s in stationList) {
             stationsArr.put(JSONObject().apply {
@@ -197,13 +276,22 @@ class MapActivity : AppCompatActivity() {
             put("buses", busesArr)
             put("stream", stream)
         }
-
         val jsonStr = dataJson.toString()
-        val base64 = android.util.Base64.encodeToString(jsonStr.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        val base64 = android.util.Base64.encodeToString(
+            jsonStr.toByteArray(Charsets.UTF_8),
+            android.util.Base64.NO_WRAP
+        )
 
         runOnUiThread {
-            webView.evaluateJavascript("updateMapFromBase64('$base64')", null)
+            webViewRef?.evaluateJavascript("updateMapFromBase64('$base64')", null)
             mapRendered = true
+            val now = java.util.Calendar.getInstance()
+            updatedLabel.value = String.format(
+                "%02d:%02d:%02d",
+                now.get(java.util.Calendar.HOUR_OF_DAY),
+                now.get(java.util.Calendar.MINUTE),
+                now.get(java.util.Calendar.SECOND),
+            )
         }
     }
 
@@ -213,23 +301,85 @@ class MapActivity : AppCompatActivity() {
         else "${info.startSiteName1}--${info.endSiteName1}"
     }
 
-    override fun onPause() {
-        super.onPause()
-        webView.onPause()
-        refreshJob?.cancel()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        webView.onResume()
-        if (stations.isNotEmpty()) startAutoRefresh()
-    }
-
     override fun onDestroy() {
         refreshJob?.cancel()
-        webView.destroy()
         super.onDestroy()
     }
+
+    // ==================== 底部站点列表浮层 ====================
+
+    @Composable
+    private fun StationListOverlay(modifier: Modifier = Modifier) {
+        val list = stations.value
+            .filter { it.stream.toString() == stream }
+            .ifEmpty { stations.value }
+            .sortedBy { it.orderNo }
+        if (list.isEmpty()) return
+
+        val busAt = busPositions.value.associateBy { it.siteId }
+
+        Card(modifier = modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = buildString {
+                        append("站点（${list.size}）· 点站点地图定位")
+                        if (updatedLabel.value.isNotEmpty()) append(" · 更新 $updatedLabel")
+                    },
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                )
+                // 最多显示前 12 站，更多在地图上看
+                list.take(12).forEachIndexed { idx, s ->
+                    val bus = busAt[s.siteId]
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                webViewRef?.evaluateJavascript(
+                                    "map.setView([$s.lat, ${s.lon}], 16)", null
+                                )
+                            }
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${idx + 1}",
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            modifier = Modifier.width(20.dp),
+                        )
+                        Text(
+                            text = s.siteName,
+                            style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.onSurface,
+                            fontWeight = if (bus != null) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (bus != null) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Symbol(
+                                symbol = MiuixIcons.Symbol.Car,
+                                contentDescription = null,
+                                tint = MiuixTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = bus.carNo,
+                                style = MiuixTheme.textStyles.footnote1,
+                                color = MiuixTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.size(4.dp))
+        }
+    }
+
+    // ==================== 地图 HTML（原 Leaflet 逻辑，去掉底部 info-bar，交给 Compose 浮层） ====================
 
     private fun getMapHtml(): String {
         return """
@@ -242,8 +392,8 @@ class MapActivity : AppCompatActivity() {
     <script src="leaflet.js"></script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
-        html, body { width: 100%; height: 100%; background: #f0f0f0; }
-        #map { width: 100%; height: 100%; }
+        html, body { width: 100%; height: 100%; margin: 0; background: #f0f0f0; }
+        #map { position: fixed; top: 0; left: 0; right: 0; bottom: 0; }
         @media (prefers-color-scheme: dark) {
             html, body { background: #1a1a1a; }
             .leaflet-tile-pane { filter: brightness(0.6) invert(1) contrast(3) hue-rotate(200deg) saturate(0.3) brightness(0.7); }
@@ -273,21 +423,6 @@ class MapActivity : AppCompatActivity() {
             padding: 2px 6px !important; border-radius: 3px !important;
             font-size: 10px !important; border: none !important;
         }
-        .info-bar {
-            position: absolute; bottom: 12px; left: 12px; right: 12px; z-index: 1000;
-            background: rgba(255,255,255,0.95); border-radius: 10px;
-            padding: 10px 14px; font-size: 12px;
-            box-shadow: 0 2px 8px rgba(0,0,0,0.15);
-            display: flex; justify-content: space-between; align-items: center;
-        }
-        @media (prefers-color-scheme: dark) {
-            .info-bar { background: rgba(40,40,40,0.95); color: #e0e0e0; }
-            .update-time { color: #aaa !important; }
-        }
-        .legend { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-        .legend-item { display: flex; align-items: center; gap: 4px; font-size: 11px; }
-        .legend-dot { width: 10px; height: 10px; border-radius: 50%; border: 1px solid rgba(0,0,0,0.15); }
-        .update-time { font-size: 11px; color: #888; white-space: nowrap; }
         #loadingOverlay {
             position: absolute; top: 0; left: 0; right: 0; bottom: 0;
             z-index: 2000; background: rgba(255,255,255,0.85);
@@ -385,32 +520,7 @@ class MapActivity : AppCompatActivity() {
             });
 
             if (coords.length > 0) map.fitBounds(L.latLngBounds(coords), { padding: [40, 40] });
-
-            var now = new Date();
-            var timeStr = now.getHours() + ':' +
-                (now.getMinutes() < 10 ? '0' : '') + now.getMinutes() + ':' +
-                (now.getSeconds() < 10 ? '0' : '') + now.getSeconds();
-            var el = document.getElementById('updateTime');
-            if (el) el.textContent = '更新: ' + timeStr;
-            var countEl = document.getElementById('busCount');
-            if (countEl) countEl.textContent = buses.length + '辆在运营';
         }
-
-        setInterval(function() {
-            try { if (typeof BusBridge !== 'undefined') BusBridge.requestRefresh(); } catch(e) {}
-        }, 15000);
-
-        var infoDiv = document.createElement('div');
-        infoDiv.className = 'info-bar';
-        infoDiv.innerHTML =
-            '<div class="legend">' +
-            '<div class="legend-item"><div class="legend-dot" style="background:#4CAF50"></div>舒适</div>' +
-            '<div class="legend-item"><div class="legend-dot" style="background:#FF9800"></div>正常</div>' +
-            '<div class="legend-item"><div class="legend-dot" style="background:#F44336"></div>拥挤</div>' +
-            '<div class="legend-item"><div class="legend-dot" style="background:#2196F3"></div>站点</div>' +
-            '</div>' +
-            '<div style="text-align:right"><span id="busCount" style="font-weight:bold;color:#FF6D00"></span><br><span id="updateTime" class="update-time">等待数据...</span></div>';
-        document.body.appendChild(infoDiv);
     </script>
 </body>
 </html>

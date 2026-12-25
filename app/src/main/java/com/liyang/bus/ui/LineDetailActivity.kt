@@ -14,6 +14,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.sp
 import androidx.core.app.ActivityCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.liyang.bus.FavoritesManager
 import com.liyang.bus.api.BusApi
@@ -56,6 +57,8 @@ class LineDetailActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 沉浸式：内容延伸到状态栏/导航栏下（领导 app 同款）
+        WindowCompat.setDecorFitsSystemWindows(window, false)
 
         lineId = intent.getStringExtra("lineId") ?: ""
         lineName = intent.getStringExtra("lineName") ?: ""

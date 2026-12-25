@@ -53,6 +53,11 @@
             android:label="路线图"
             android:parentActivityName=".ui.LineDetailActivity" />
 
+        <activity
+            android:name=".ui.SearchActivity"
+            android:label="搜索"
+            android:parentActivityName=".ui.MainActivity" />
+
         <service
             android:name=".service.FloatingWindowService"
             android:exported="false" />

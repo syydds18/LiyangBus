@@ -418,7 +418,7 @@ private fun StationRow(
                 if (selected) MiuixTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .padding(horizontal = 20.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -430,7 +430,7 @@ private fun StationRow(
         )
         Text(
             text = station.siteName,
-            style = MiuixTheme.textStyles.body1,
+            style = MiuixTheme.textStyles.body2,
             color = MiuixTheme.colorScheme.onSurface,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             modifier = Modifier.weight(1f),

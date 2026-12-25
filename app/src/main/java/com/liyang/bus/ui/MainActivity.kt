@@ -3,7 +3,6 @@ package com.liyang.bus.ui
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.location.Location
 import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
@@ -12,9 +11,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.liyang.bus.FavoritesManager
@@ -30,15 +31,20 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeController
 
 /**
- * 主界面（MUIX Compose 重构，v2.0.0）：
+ * 主界面（MUIX Compose，v2.0.1 布局重排）：
+ * - 三 Tab HorizontalPager：首页 / 收藏 / 路线图
+ * - 液态玻璃底部胶囊 Tab（GlassNavigationBar，领导 app 同款）
+ * - edge-to-edge 沉浸（WindowCompat.setDecorFitsSystemWindows(false)，领导 app 同款）
  * 状态持有 + 数据加载全部在本 Activity，MainScreen 只做渲染。
  */
 class MainActivity : AppCompatActivity() {
 
     private val uiState = mutableStateOf(MainUiState())
-    private val searchState = mutableStateOf(MainSearchState())
     private var aboutVisible by mutableStateOf(false)
     private var aboutText by mutableStateOf("")
+
+    // 三 Tab
+    private var currentPage by mutableIntStateOf(0)
 
     // 定位
     private var lat by mutableStateOf(31.5630)
@@ -49,8 +55,8 @@ class MainActivity : AppCompatActivity() {
     private var expandedSiteId by mutableStateOf<String?>(null)
     private var expandedLines by mutableStateOf<List<BusApi.LineResult>>(emptyList())
 
-    private var searchJob: Job? = null
     private var nearbyJob: Job? = null
+    private var nextBusJob: Job? = null
 
     private val locationLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -66,6 +72,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 沉浸式：内容延伸到状态栏/导航栏下（您是哪位领导 MainActivity 同款）
+        WindowCompat.setDecorFitsSystemWindows(window, false)
 
         setContent {
             val baseStyles = MiuixTheme.textStyles
@@ -83,15 +91,18 @@ class MainActivity : AppCompatActivity() {
 
                 MainScreen(
                     state = uiState.value,
-                    search = searchState.value,
-                    onQueryChange = ::onQueryChange,
-                    onSearch = ::doSearch,
+                    currentPage = currentPage,
+                    onPageSelect = { currentPage = it },
                     expandedSiteId = expandedSiteId,
                     expandedLines = expandedLines,
                     onStationClick = ::onStationClick,
                     onStationLineClick = ::openLineDetail,
                     onFavoriteClick = { fav -> openLineDetail(fav.lineId, fav.lineName, "") },
+                    onFavoritesChange = { uiState.value = uiState.value.copy(favorites = it) },
                     onNearbyClick = { },
+                    onSearchClick = {
+                        startActivity(Intent(this, SearchActivity::class.java))
+                    },
                     onAbout = ::showAbout,
                     aboutVisible = aboutVisible,
                     aboutText = aboutText,
@@ -131,7 +142,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (locationResolved) loadNearby()
+        if (locationResolved) {
+            loadNearby()
+            loadNextBus()
+        }
     }
 
     // ==================== 定位 ====================
@@ -158,6 +172,7 @@ class MainActivity : AppCompatActivity() {
             }
             locationResolved = true
             loadNearby()
+            loadNextBus()
         }
     }
 
@@ -188,34 +203,71 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ==================== 搜索 ====================
+    // ==================== 下一班车（色块大块） ====================
 
-    private fun onQueryChange(query: String) {
-        searchState.value = searchState.value.copy(query = query)
-        searchJob?.cancel()
-        if (query.isBlank()) {
-            searchState.value = searchState.value.copy(results = emptyList(), searching = false)
+    /**
+     * 取收藏首条线路：找离用户最近的站点 → getNearestBus 拿"剩余站数+距离"。
+     * 无收藏时显示占位提示。
+     */
+    private fun loadNextBus() {
+        nextBusJob?.cancel()
+        val fav = uiState.value.favorites.firstOrNull() ?: run {
+            uiState.value = uiState.value.copy(
+                nextBus = MainNextBus(
+                    hasFavorite = false,
+                    lineName = "收藏线路后显示下一班",
+                    status = "点击底部收藏 Tab 添加",
+                    ok = true,
+                )
+            )
             return
         }
-        searchJob = lifecycleScope.launch {
-            delay(400) // debounce
-            doSearch()
+        uiState.value = uiState.value.copy(
+            nextBus = MainNextBus(
+                hasFavorite = true,
+                lineName = fav.lineName,
+                status = "查询中…",
+                ok = true,
+            )
+        )
+        nextBusJob = lifecycleScope.launch {
+            try {
+                val stations = BusApi.getLineStations(fav.lineId)
+                val nearest = stations.minByOrNull {
+                    haversineM(lat, lon, it.lat, it.lon)
+                }
+                if (nearest == null) {
+                    uiState.value = uiState.value.copy(
+                        nextBus = MainNextBus(true, fav.lineName, "暂无站点数据", ok = true)
+                    )
+                } else {
+                    val nb = BusApi.getNearestBus(fav.lineId, nearest.siteId, fav.defaultStream.toString())
+                    val text = if (nb != null) {
+                        "距 ${nearest.siteName} 约 ${nb.stationsAway} 站"
+                    } else {
+                        "当前无车运营"
+                    }
+                    uiState.value = uiState.value.copy(
+                        nextBus = MainNextBus(true, fav.lineName, text, ok = nb != null)
+                    )
+                }
+            } catch (e: Exception) {
+                AppLogger.log("Main", "nextBus failed: ${e.message}")
+                uiState.value = uiState.value.copy(
+                    nextBus = MainNextBus(true, fav.lineName, "查询失败", ok = false)
+                )
+            }
         }
     }
 
-    private fun doSearch() {
-        val query = searchState.value.query.trim()
-        if (query.isEmpty()) return
-        searchState.value = searchState.value.copy(searching = true)
-        searchJob = lifecycleScope.launch {
-            val results = try {
-                BusApi.search(query)
-            } catch (e: Exception) {
-                AppLogger.log("Main", "search failed: ${e.message}")
-                emptyList()
-            }
-            searchState.value = searchState.value.copy(results = results, searching = false)
-        }
+    private fun haversineM(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val r = 6371000.0
+        val dLat = Math.toRadians(lat2 - lat1)
+        val dLon = Math.toRadians(lon2 - lon1)
+        val a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+            Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2)) *
+            Math.sin(dLon / 2) * Math.sin(dLon / 2)
+        return 2 * r * Math.asin(Math.sqrt(a))
     }
 
     // ==================== 站点展开 / 跳转 ====================
@@ -258,13 +310,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun showAbout() {
         aboutText = buildString {
-            append("溧阳公交 v2.0.0\n\n")
+            append("溧阳公交 v2.0.1\n\n")
             append("实时公交查询应用，数据来自「溧阳e行」。\n\n")
             append("· 附近站点 / 线路搜索\n")
             append("· 实时车辆位置（WebSocket 推送）\n")
             append("· 最近一班车（距离 + 剩余站数）\n")
             append("· 双向发班时刻表\n\n")
-            append("v2.0.0：全新 MUIX 风格界面")
+            append("v2.0.1：布局重排 — 三 Tab（首页/收藏/路线图）+ 液态玻璃底部胶囊 + 沉浸式顶栏")
         }
         aboutVisible = true
     }
