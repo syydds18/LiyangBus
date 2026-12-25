@@ -166,13 +166,6 @@ private fun NoticeCard(
     ) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Symbol(
-                    symbol = MiuixIcons.Symbol.Notifications,
-                    contentDescription = null,
-                    tint = MiuixTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.size(8.dp))
                 Text(
                     text = notice.title,
                     style = MiuixTheme.textStyles.body2,
@@ -182,13 +175,13 @@ private fun NoticeCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                Spacer(modifier = Modifier.size(12.dp))
+                Text(
+                    text = notice.createTime.take(10),
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
             }
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = notice.createTime.take(10) + if (notice.readCount > 0) "　·　${notice.readCount} 阅读" else "",
-                style = MiuixTheme.textStyles.footnote1,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            )
             if (expanded) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
@@ -196,16 +189,6 @@ private fun NoticeCard(
                     style = MiuixTheme.textStyles.body2,
                     color = MiuixTheme.colorScheme.onSurface,
                 )
-                if (notice.imagePath.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "📷 配图：${notice.imagePath}",
-                        style = MiuixTheme.textStyles.footnote1,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
         }
     }

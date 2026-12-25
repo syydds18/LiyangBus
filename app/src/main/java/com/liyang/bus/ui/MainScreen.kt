@@ -159,6 +159,7 @@ fun MainScreen(
     onPageSelect: (Int) -> Unit,
     expandedSiteId: String?,
     expandedLines: List<BusApi.LineResult>,
+    stationLinesLoading: Boolean,
     onStationClick: (BusApi.StationResult) -> Unit,
     onStationLineClick: (lineId: String, lineName: String, siteId: String) -> Unit,
     onFavoriteClick: (FavLine) -> Unit,
@@ -210,6 +211,7 @@ fun MainScreen(
                         scrollBehavior = scrollBehavior,
                         expandedSiteId = expandedSiteId,
                         expandedLines = expandedLines,
+                        stationLinesLoading = stationLinesLoading,
                         onStationClick = onStationClick,
                         onStationLineClick = onStationLineClick,
                         onFavoriteClick = onFavoriteClick,
@@ -317,6 +319,7 @@ private fun HomeTab(
     scrollBehavior: ScrollBehavior,
     expandedSiteId: String?,
     expandedLines: List<BusApi.LineResult>,
+    stationLinesLoading: Boolean,
     onStationClick: (BusApi.StationResult) -> Unit,
     onStationLineClick: (lineId: String, lineName: String, siteId: String) -> Unit,
     onFavoriteClick: (FavLine) -> Unit,
@@ -396,6 +399,7 @@ private fun HomeTab(
                     StationCard(
                         site = items.first(),
                         lines = if (siteId == expandedSiteId) expandedLines else emptyList(),
+                        loading = siteId == expandedSiteId && stationLinesLoading,
                         expanded = siteId == expandedSiteId,
                         onToggle = { onStationClick(items.first()) },
                         onLineClick = { lineId, lineName -> onStationLineClick(lineId, lineName, siteId) },
@@ -963,6 +967,7 @@ private fun FavoriteLineRow(
 private fun StationCard(
     site: BusApi.StationResult,
     lines: List<BusApi.LineResult>,
+    loading: Boolean,
     expanded: Boolean,
     onToggle: () -> Unit,
     onLineClick: (lineId: String, lineName: String) -> Unit,
@@ -999,7 +1004,17 @@ private fun StationCard(
             }
             if (expanded) {
                 Spacer(modifier = Modifier.height(8.dp))
-                if (lines.isEmpty()) {
+                if (loading) {
+                    // 线路加载中：小转圈，避免"暂无线路信息"闪现后跳变
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(36.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        InfiniteProgressIndicator()
+                    }
+                } else if (lines.isEmpty()) {
                     Text(
                         text = "暂无线路信息",
                         style = MiuixTheme.textStyles.footnote1,

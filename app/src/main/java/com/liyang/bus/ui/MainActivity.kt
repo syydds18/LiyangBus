@@ -54,6 +54,7 @@ class MainActivity : AppCompatActivity() {
     // 附近站点展开
     private var expandedSiteId by mutableStateOf<String?>(null)
     private var expandedLines by mutableStateOf<List<BusApi.LineResult>>(emptyList())
+    private var stationLinesLoading by mutableStateOf(false)
 
     private var nearbyJob: Job? = null
     private var nextBusJob: Job? = null
@@ -95,6 +96,7 @@ class MainActivity : AppCompatActivity() {
                     onPageSelect = { currentPage = it },
                     expandedSiteId = expandedSiteId,
                     expandedLines = expandedLines,
+                    stationLinesLoading = stationLinesLoading,
                     onStationClick = ::onStationClick,
                     onStationLineClick = ::openLineDetail,
                     onFavoriteClick = { fav -> openLineDetail(fav.lineId, fav.lineName, "") },
@@ -295,10 +297,12 @@ class MainActivity : AppCompatActivity() {
         if (expandedSiteId == site.siteId) {
             expandedSiteId = null
             expandedLines = emptyList()
+            stationLinesLoading = false
             return
         }
         expandedSiteId = site.siteId
         expandedLines = emptyList()
+        stationLinesLoading = true
         lifecycleScope.launch {
             val lines = try {
                 BusApi.getLinesByStation(site.siteName, site.siteId)
@@ -308,6 +312,7 @@ class MainActivity : AppCompatActivity() {
             }
             if (expandedSiteId == site.siteId) {
                 expandedLines = lines
+                stationLinesLoading = false
             }
         }
     }
