@@ -225,29 +225,51 @@ class LineDetailActivity : AppCompatActivity() {
         reminderActive = !reminderActive
         reminderNotified = false
         if (reminderActive) {
-            Toast.makeText(
-                this,
-                "到站提醒已开启（${reminderThreshold}站内提醒）",
-                Toast.LENGTH_SHORT
-            ).show()
-            // Android 13+ 通知权限
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-                android.content.pm.PackageManager.PERMISSION_GRANTED
-            ) {
-                ActivityCompat.requestPermissions(
+            // 渠道状态来自设置页开关（超级岛/通知栏/悬浮窗/Toast）
+            val channels = listOf(
+                if (NotificationHelper.islandEnabled(this)) "超级岛" else null,
+                if (NotificationHelper.barEnabled(this)) "通知栏" else null,
+                if (NotificationHelper.floatEnabled(this)) "悬浮窗" else null,
+                if (NotificationHelper.toastEnabled(this)) "Toast" else null,
+            ).filterNotNull()
+
+            if (channels.isEmpty()) {
+                Toast.makeText(
                     this,
-                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                    1002
-                )
-            }
-            // 悬浮窗权限
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
-                Toast.makeText(this, "请允许悬浮窗权限以开启到站提醒", Toast.LENGTH_LONG).show()
-                startActivity(
-                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        android.net.Uri.parse("package:$packageName"))
-                )
+                    "到站监听已开启，但提醒渠道全部关闭：设置→到站提醒 里打开至少一个渠道",
+                    Toast.LENGTH_LONG
+                ).show()
+            } else {
+                Toast.makeText(
+                    this,
+                    "到站提醒已开启（${reminderThreshold}站内提醒，渠道：${channels.joinToString("、")}）",
+                    Toast.LENGTH_LONG
+                ).show()
+
+                // 只请求实际开启渠道所需的权限（不再无差别要悬浮窗）
+                if (NotificationHelper.barEnabled(this) || NotificationHelper.islandEnabled(this)) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                        android.content.pm.PackageManager.PERMISSION_GRANTED
+                    ) {
+                        ActivityCompat.requestPermissions(
+                            this,
+                            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                            1002
+                        )
+                    }
+                }
+                // 悬浮窗渠道开启但未授权：只提示，不强跳系统设置
+                if (NotificationHelper.floatEnabled(this) &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                    !Settings.canDrawOverlays(this)
+                ) {
+                    Toast.makeText(
+                        this,
+                        "悬浮窗权限未授权，悬浮窗提醒暂不生效（系统设置→显示在其他应用上层）",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
             }
         } else {
             Toast.makeText(this, "到站提醒已关闭", Toast.LENGTH_SHORT).show()

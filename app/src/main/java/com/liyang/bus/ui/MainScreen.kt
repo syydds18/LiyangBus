@@ -123,25 +123,25 @@ private val StatusGreenBg = Color(0xFFDFFAE4)
 private val StatusOrangeBg = Color(0xFFFFE5E3)
 private val TextPrimaryColor = Color(0xFF2F3A32)
 
-// ==================== 底部三 Tab ====================
+// ==================== 底部两 Tab ====================
 
 private data class TabItem(val label: String, val icon: ImageVector)
 
 private val tabItems = listOf(
     TabItem("首页", MiuixIcons.Symbol.HomeScreen.toImageVector()),
-    TabItem("收藏", MiuixIcons.Symbol.Starred.toImageVector()),
     TabItem("设置", MiuixIcons.Symbol.Settings.toImageVector()),
 )
 
 private val glassTabItems = tabItems.map { GlassNavigationItem(icon = it.icon, label = it.label) }
 private val GlassTabWidth = 80.dp
 
-private val tabTitles = listOf("溧阳公交", "收藏", "设置")
+private val tabTitles = listOf("溧阳公交", "设置")
 
 // ==================== 主界面 ====================
 
 /**
- * 主界面：三 Tab HorizontalPager（首页/收藏/设置）+ 液态玻璃底部胶囊 Tab。
+ * 主界面：两 Tab HorizontalPager（首页/设置）+ 液态玻璃底部胶囊 Tab。
+ * 收藏入口在首页「收藏线路」分组 + 线路详情页星标，不再单独占一个 Tab。
  */
 @Composable
 fun MainScreen(
@@ -154,7 +154,6 @@ fun MainScreen(
     onStationClick: (BusApi.StationResult) -> Unit,
     onStationLineClick: (lineId: String, lineName: String, siteId: String) -> Unit,
     onFavoriteClick: (FavLine) -> Unit,
-    onFavoritesChange: (List<FavLine>) -> Unit,
     onNearbyClick: () -> Unit,
     onSearchClick: () -> Unit,
     onTransferClick: () -> Unit,
@@ -163,7 +162,7 @@ fun MainScreen(
     noticeUnread: Boolean,
     onBellClick: () -> Unit,
 ) {
-    val pagerState = rememberPagerState(initialPage = currentPage, pageCount = { 3 })
+    val pagerState = rememberPagerState(initialPage = currentPage, pageCount = { 2 })
     val topAppBarState = rememberTopAppBarState()
     val scrollBehavior = MiuixScrollBehavior(topAppBarState)
     val backdrop = rememberBlurBackdrop(enableBlur = true)
@@ -212,14 +211,7 @@ fun MainScreen(
                         onSearchClick = onSearchClick,
                         onTransferClick = onTransferClick,
                     )
-                    1 -> FavoritesTab(
-                        state = state,
-                        padding = padding,
-                        scrollBehavior = scrollBehavior,
-                        onFavoriteClick = onFavoriteClick,
-                        onFavoritesChange = onFavoritesChange,
-                    )
-                    else -> SettingsTab(
+                    1 -> SettingsTab(
                         padding = padding,
                         scrollBehavior = scrollBehavior,
                         backdrop = backdrop,
@@ -400,110 +392,6 @@ private fun HomeTab(
             }
         }
     }
-}
-
-// ==================== Tab 1：收藏 ====================
-
-@Composable
-private fun FavoritesTab(
-    state: MainUiState,
-    padding: PaddingValues,
-    scrollBehavior: ScrollBehavior,
-    onFavoriteClick: (FavLine) -> Unit,
-    onFavoritesChange: (List<FavLine>) -> Unit,
-) {
-    if (state.favorites.isEmpty()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(top = padding.calculateTopPadding()),
-            contentAlignment = Alignment.Center,
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Symbol(
-                    symbol = MiuixIcons.Symbol.Starred,
-                    contentDescription = null,
-                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    modifier = Modifier.size(48.dp),
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = "还没有收藏线路",
-                    style = MiuixTheme.textStyles.body1,
-                    color = MiuixTheme.colorScheme.onSurface,
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "在线路详情页点右上角星标即可添加",
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                )
-            }
-        }
-        return
-    }
-
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .overScrollVertical()
-            .nestedScroll(scrollBehavior.nestedScrollConnection),
-        contentPadding = PaddingValues(
-            top = padding.calculateTopPadding(),
-            bottom = padding.calculateBottomPadding() + 88.dp,
-        ),
-    ) {
-        item(key = "fav-list") {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
-            ) {
-                state.favorites.forEach { fav ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
-                            .combinedClickable(
-                                onClick = { onFavoriteClick(fav) },
-                                onLongClick = {
-                                    FavoritesManager.toggleFavorite(fav.lineId, fav.lineName)
-                                    onFavoritesChange(FavoritesManager.getFavorites())
-                                },
-                            ),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Symbol(
-                            symbol = MiuixIcons.Symbol.Starred,
-                            contentDescription = null,
-                            tint = MiuixTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Spacer(modifier = Modifier.size(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = fav.lineName,
-                                style = MiuixTheme.textStyles.body2,
-                                color = MiuixTheme.colorScheme.onSurface,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            Text(
-                                text = "方向：${streamLabel(fav.defaultStream)} · 长按移除",
-                                style = MiuixTheme.textStyles.footnote1,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private fun streamLabel(stream: Int): String = when (stream) {
-    0 -> "去程"
-    1 -> "回程"
-    else -> "默认"
 }
 
 // ==================== 状态色块区（1 大 + 2 小，领导 app 同款 masonry） ====================

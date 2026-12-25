@@ -35,7 +35,7 @@ import top.yukonga.miuix.kmp.theme.ThemeController
 
 /**
  * 主界面（MUIX Compose，v2.0.1 布局重排）：
- * - 三 Tab HorizontalPager：首页 / 收藏 / 设置
+ * - 两 Tab HorizontalPager：首页 / 设置（收藏入口在首页分组 + 详情页星标）
  * - 液态玻璃底部胶囊 Tab（GlassNavigationBar，领导 app 同款）
  * - edge-to-edge 沉浸（WindowCompat.setDecorFitsSystemWindows(false)，领导 app 同款）
  * 状态持有 + 数据加载全部在本 Activity，MainScreen 只做渲染。
@@ -106,7 +106,6 @@ class MainActivity : AppCompatActivity() {
                     onStationClick = ::onStationClick,
                     onStationLineClick = ::openLineDetail,
                     onFavoriteClick = { fav -> openLineDetail(fav.lineId, fav.lineName, "") },
-                    onFavoritesChange = { uiState.value = uiState.value.copy(favorites = it) },
                     onNearbyClick = { },
                     onSearchClick = {
                         startActivity(Intent(this, SearchActivity::class.java))
