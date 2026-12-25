@@ -17,6 +17,7 @@ import android.widget.Button
 import android.widget.ImageButton
 import android.widget.TextView
 import com.liyang.bus.R
+import com.liyang.bus.util.NotificationHelper
 
 class FloatingWindowService : Service() {
 
@@ -113,8 +114,8 @@ class FloatingWindowService : Service() {
     }
 
     private fun vibrate() {
-        // Vibration pattern: wait 0ms, vibrate 500ms, wait 200ms, vibrate 500ms, wait 200ms, vibrate 500ms
-        val pattern = longArrayOf(0, 500, 200, 500, 200, 500)
+        // 震动模式跟随设置页「长震动」开关：长震动=1.2s 单次；否则短震动三连
+        val pattern = NotificationHelper.vibratePattern(applicationContext)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             vibrator?.vibrate(VibrationEffect.createWaveform(pattern, -1))

@@ -69,9 +69,9 @@ import top.yukonga.miuix.kmp.icon.symbol.ArrowDown
 import top.yukonga.miuix.kmp.icon.symbol.Car
 import top.yukonga.miuix.kmp.icon.symbol.HomeScreen
 import top.yukonga.miuix.kmp.icon.symbol.Location
-import top.yukonga.miuix.kmp.icon.symbol.MapAlbum
 import top.yukonga.miuix.kmp.icon.symbol.Notifications
 import top.yukonga.miuix.kmp.icon.symbol.Search
+import top.yukonga.miuix.kmp.icon.symbol.Settings
 import top.yukonga.miuix.kmp.icon.symbol.Starred
 import top.yukonga.miuix.kmp.icon.symbol.SwapSmallWindows
 import top.yukonga.miuix.kmp.preference.ArrowPreference
@@ -130,18 +130,18 @@ private data class TabItem(val label: String, val icon: ImageVector)
 private val tabItems = listOf(
     TabItem("首页", MiuixIcons.Symbol.HomeScreen.toImageVector()),
     TabItem("收藏", MiuixIcons.Symbol.Starred.toImageVector()),
-    TabItem("路线图", MiuixIcons.Symbol.MapAlbum.toImageVector()),
+    TabItem("设置", MiuixIcons.Symbol.Settings.toImageVector()),
 )
 
 private val glassTabItems = tabItems.map { GlassNavigationItem(icon = it.icon, label = it.label) }
 private val GlassTabWidth = 80.dp
 
-private val tabTitles = listOf("溧阳公交", "收藏")
+private val tabTitles = listOf("溧阳公交", "收藏", "设置")
 
 // ==================== 主界面 ====================
 
 /**
- * 主界面：三 Tab HorizontalPager（首页/收藏/路线图）+ 液态玻璃底部胶囊 Tab。
+ * 主界面：三 Tab HorizontalPager（首页/收藏/设置）+ 液态玻璃底部胶囊 Tab。
  */
 @Composable
 fun MainScreen(
@@ -158,11 +158,12 @@ fun MainScreen(
     onNearbyClick: () -> Unit,
     onSearchClick: () -> Unit,
     onTransferClick: () -> Unit,
-    onMapTabClick: () -> Unit,
+    settingsState: SettingsUiState,
+    settingsCallbacks: SettingsCallbacks,
     noticeUnread: Boolean,
     onBellClick: () -> Unit,
 ) {
-    val pagerState = rememberPagerState(initialPage = currentPage, pageCount = { 2 })
+    val pagerState = rememberPagerState(initialPage = currentPage, pageCount = { 3 })
     val topAppBarState = rememberTopAppBarState()
     val scrollBehavior = MiuixScrollBehavior(topAppBarState)
     val backdrop = rememberBlurBackdrop(enableBlur = true)
@@ -182,7 +183,7 @@ fun MainScreen(
             }
         },
         bottomBar = {
-            BottomTabSlot(backdrop, pagerState, onPageSelect, onMapTabClick)
+            BottomTabSlot(backdrop, pagerState, onPageSelect)
         },
         contentWindowInsets = WindowInsets.navigationBars,
     ) { padding ->
@@ -210,7 +211,6 @@ fun MainScreen(
                         onNearbyClick = onNearbyClick,
                         onSearchClick = onSearchClick,
                         onTransferClick = onTransferClick,
-                        onMapTab = onMapTabClick,
                     )
                     1 -> FavoritesTab(
                         state = state,
@@ -218,6 +218,13 @@ fun MainScreen(
                         scrollBehavior = scrollBehavior,
                         onFavoriteClick = onFavoriteClick,
                         onFavoritesChange = onFavoritesChange,
+                    )
+                    else -> SettingsTab(
+                        padding = padding,
+                        scrollBehavior = scrollBehavior,
+                        backdrop = backdrop,
+                        state = settingsState,
+                        callbacks = settingsCallbacks,
                     )
                 }
             }
@@ -274,7 +281,6 @@ private fun BottomTabSlot(
     backdrop: Backdrop?,
     pagerState: PagerState,
     onPageSelect: (Int) -> Unit,
-    onMapTabClick: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var selectedIndex by remember { mutableIntStateOf(pagerState.currentPage) }
@@ -293,13 +299,8 @@ private fun BottomTabSlot(
             selectedIndex = selectedIndex,
             onSelect = { index ->
                 selectedIndex = index
-                if (index == 2) {
-                    // 路线图 = 独立全屏 Activity（GlobalMapActivity），不再滚动 Pager
-                    onMapTabClick()
-                } else {
-                    onPageSelect(index)
-                    scope.launch { pagerState.animateScrollToPage(index) }
-                }
+                onPageSelect(index)
+                scope.launch { pagerState.animateScrollToPage(index) }
             },
             backdrop = backdrop,
             modifier = Modifier.widthIn(max = GlassTabWidth * glassTabItems.size),
@@ -323,7 +324,6 @@ private fun HomeTab(
     onNearbyClick: () -> Unit,
     onSearchClick: () -> Unit,
     onTransferClick: () -> Unit,
-    onMapTab: () -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier
@@ -359,11 +359,6 @@ private fun HomeTab(
                     title = "换乘路线规划",
                     onClick = onTransferClick,
                     startAction = { EntryIcon(MiuixIcons.Symbol.SwapSmallWindows) },
-                )
-                ArrowPreference(
-                    title = "线路地图",
-                    onClick = onMapTab,
-                    startAction = { EntryIcon(MiuixIcons.Symbol.MapAlbum) },
                 )
             }
         }

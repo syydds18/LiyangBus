@@ -7,19 +7,35 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.liyang.bus.R
 import com.liyang.bus.service.FloatingWindowService
 
+/**
+ * 到站提醒统一分发：四种通知渠道（超级岛 / 通知栏 / 悬浮窗 / Toast），
+ * 各自独立开关，设置页（SettingsTab）可逐项调。开关存 ly_bus_prefs。
+ */
 object NotificationHelper {
 
     private const val CHANNEL_ID = "bus_arrival"
     private const val CHANNEL_NAME = "公交到站提醒"
     private const val NOTIFICATION_ID = 1001
 
-    /** Call once in Application.onCreate() to create the notification channel. */
+    const val PREFS_NAME = "ly_bus_prefs"
+    const val KEY_ISLAND = "notify_island"
+    const val KEY_BAR = "notify_bar"
+    const val KEY_FLOAT = "notify_float"
+    const val KEY_TOAST = "notify_toast"
+    const val KEY_DISMISS_MODE = "island_dismiss_mode"   // "10" / "30" / "manual"
+    const val KEY_VIBRATE_LONG = "vibrate_long"           // 长震动开关
+
+    private val SHORT_VIBRATE = longArrayOf(0, 500, 200, 500, 200, 500)
+    private val LONG_VIBRATE = longArrayOf(0, 1200)
+
+    /** Call once in Application.onCreate() to create the notification channel + 首装默认开关. */
     fun init(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
@@ -34,11 +50,46 @@ object NotificationHelper {
             val nm = context.getSystemService(NotificationManager::class.java)
             nm.createNotificationChannel(channel)
         }
+        // 首装默认（领导 app 同款）：支持超级岛→开岛+关通知栏；不支持→开通知栏。悬浮窗/Toast 默认开。
+        val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (!p.contains(KEY_ISLAND) || !p.contains(KEY_BAR)) {
+            val islandOk = IslandNotificationHelper.isSupported(context)
+            p.edit()
+                .putBoolean(KEY_ISLAND, islandOk)
+                .putBoolean(KEY_BAR, !islandOk)
+                .putBoolean(KEY_FLOAT, true)
+                .putBoolean(KEY_TOAST, true)
+                .putString(KEY_DISMISS_MODE, "30")
+                .apply()
+            AppLogger.log("Notify", "首装默认: 超级岛=${if (islandOk) "开" else "不支持"} 通知栏=${if (islandOk) "关" else "开"} 悬浮窗=开 Toast=开")
+        }
     }
 
-    /**
-     * Check if the app has overlay permission.
-     */
+    // ==================== 开关读取 ====================
+
+    fun islandEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_ISLAND, false) && IslandNotificationHelper.isSupported(context)
+
+    fun barEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_BAR, true)
+
+    fun floatEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_FLOAT, true)
+
+    fun toastEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_TOAST, true)
+
+    /** 长震动开关（默认关 = 短震动三连） */
+    fun vibrateLong(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_VIBRATE_LONG, false)
+
+    fun vibratePattern(context: Context): LongArray =
+        if (vibrateLong(context)) LONG_VIBRATE else SHORT_VIBRATE
+
+    // ==================== 权限 ====================
+
     fun hasOverlayPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             Settings.canDrawOverlays(context)
@@ -47,61 +98,98 @@ object NotificationHelper {
         }
     }
 
+    fun hasPostPermission(context: Context): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    // ==================== 主入口 ====================
+
     /**
-     * Show an arrival-reminder with floating window (if permission granted) and notification.
+     * 到站提醒（按设置页开关分发到已开启的渠道）。
      *
      * @param lineName      bus line name, e.g. "101路"
      * @param stationsAway  number of stations remaining
-     * @param distance      distance string, e.g. "1.2km"
+     * @param distance      distance string, e.g. "0.8km"
+     * @param stationName   目标站点名（用户所选站），空则不带站点
      */
     fun showArrivalNotification(
         context: Context,
         lineName: String,
         stationsAway: Int,
-        distance: String
+        distance: String,
+        stationName: String = "",
     ) {
-        // On Android 13+ the runtime permission must be granted
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(
-                context, Manifest.permission.POST_NOTIFICATIONS
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            return
-        }
-
-        val message = "即将到站"
+        val appCtx = context.applicationContext
         val stationInfo = "还剩 ${stationsAway} 站（约 $distance）"
+        val longVibrate = vibrateLong(appCtx)
+        val p = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-        // Try to show floating window if permission granted
-        if (hasOverlayPermission(context)) {
-            try {
-                FloatingWindowService.showFloatingWindow(
-                    context,
-                    lineName,
-                    message,
-                    stationInfo
-                )
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
+        if (p.getBoolean(KEY_TOAST, true)) {
+            sendToast(appCtx, lineName, stationInfo)
         }
-
-        // Also show notification as fallback
-        val text = "$lineName $stationInfo"
-
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("🚌 公交到站提醒")
-            .setContentText(text)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setAutoCancel(true)
-            .setVibrate(longArrayOf(0, 500, 200, 500, 200, 500))
-            .build()
-
-        NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
+        if (p.getBoolean(KEY_FLOAT, true)) {
+            sendFloating(appCtx, lineName, stationInfo)
+        }
+        if (p.getBoolean(KEY_BAR, true) && hasPostPermission(appCtx)) {
+            sendBar(appCtx, lineName, stationInfo, longVibrate)
+        }
+        if (p.getBoolean(KEY_ISLAND, false) &&
+            IslandNotificationHelper.isSupported(appCtx) && hasPostPermission(appCtx)
+        ) {
+            IslandNotificationHelper.show(appCtx, lineName, stationName, stationInfo, longVibrate)
+        }
     }
 
     fun cancelNotification(context: Context) {
         NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
+        IslandNotificationHelper.cancel(context)
+    }
+
+    // ==================== 各渠道实现 ====================
+
+    fun sendToast(context: Context, lineName: String, stationInfo: String) {
+        Toast.makeText(context, "$lineName 即将到站，$stationInfo", Toast.LENGTH_LONG).show()
+    }
+
+    fun sendFloating(context: Context, lineName: String, stationInfo: String) {
+        if (!hasOverlayPermission(context)) return
+        try {
+            FloatingWindowService.showFloatingWindow(context, lineName, "即将到站", stationInfo)
+        } catch (e: Exception) {
+            AppLogger.log("Notify", "悬浮窗失败: ${e.message}")
+        }
+    }
+
+    fun sendBar(context: Context, lineName: String, stationInfo: String, longVibrate: Boolean = false) {
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("🚌 公交到站提醒")
+            .setContentText("$lineName $stationInfo")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setVibrate(if (longVibrate) LONG_VIBRATE else SHORT_VIBRATE)
+            .build()
+        NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
+    }
+
+    // ==================== 设置页预览 ====================
+
+    /** 开关打开时发一条真实提醒让用户看效果（渠道权限缺失时静默跳过）。 */
+    fun preview(context: Context, channel: String) {
+        val demoLine = "101路"
+        val demoStation = "胪昌路"
+        val demoInfo = "还剩 2 站（约 0.8km）"
+        val appCtx = context.applicationContext
+        when (channel) {
+            "toast" -> sendToast(appCtx, demoLine, demoInfo)
+            "float" -> sendFloating(appCtx, demoLine, demoInfo)
+            "bar" -> if (hasPostPermission(appCtx)) sendBar(appCtx, demoLine, demoInfo, vibrateLong(appCtx))
+            "island" -> if (hasPostPermission(appCtx)) {
+                IslandNotificationHelper.show(appCtx, demoLine, demoStation, demoInfo, vibrateLong(appCtx))
+            }
+        }
     }
 }

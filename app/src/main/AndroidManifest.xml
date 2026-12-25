@@ -17,6 +17,9 @@
     <!-- 通知权限 (Android 13+)：到站提醒 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- 超级岛（灵动岛）到站提醒：promoted 通知权限（小米澎湃OS，系统自动授予） -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+
     <!-- 悬浮窗权限：到站提醒悬浮窗 -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
@@ -73,13 +76,13 @@
             android:label="公告"
             android:parentActivityName=".ui.MainActivity" />
 
-        <activity
-            android:name=".ui.GlobalMapActivity"
-            android:label="路线图"
-            android:parentActivityName=".ui.MainActivity" />
-
         <service
             android:name=".service.FloatingWindowService"
+            android:exported="false" />
+
+        <!-- 超级岛点击收起 -->
+        <receiver
+            android:name=".util.IslandDismissReceiver"
             android:exported="false" />
 
     </application>

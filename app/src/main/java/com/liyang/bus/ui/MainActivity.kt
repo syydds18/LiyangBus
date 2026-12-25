@@ -22,6 +22,8 @@ import com.liyang.bus.FavoritesManager
 import com.liyang.bus.api.BusApi
 import com.liyang.bus.api.Realtime
 import com.liyang.bus.util.AppLogger
+import com.liyang.bus.util.IslandNotificationHelper
+import com.liyang.bus.util.NotificationHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -33,7 +35,7 @@ import top.yukonga.miuix.kmp.theme.ThemeController
 
 /**
  * 主界面（MUIX Compose，v2.0.1 布局重排）：
- * - 三 Tab HorizontalPager：首页 / 收藏 / 路线图
+ * - 三 Tab HorizontalPager：首页 / 收藏 / 设置
  * - 液态玻璃底部胶囊 Tab（GlassNavigationBar，领导 app 同款）
  * - edge-to-edge 沉浸（WindowCompat.setDecorFitsSystemWindows(false)，领导 app 同款）
  * 状态持有 + 数据加载全部在本 Activity，MainScreen 只做渲染。
@@ -46,6 +48,9 @@ class MainActivity : AppCompatActivity() {
 
     // 三 Tab
     private var currentPage by mutableIntStateOf(0)
+
+    // 设置页（通知渠道开关）
+    private val settingsState = mutableStateOf(SettingsUiState())
 
     // 定位
     private var lat by mutableStateOf(31.5630)
@@ -109,10 +114,8 @@ class MainActivity : AppCompatActivity() {
                     onTransferClick = {
                         startActivity(Intent(this, TransferActivity::class.java))
                     },
-                    onMapTabClick = {
-                        // 路线图 = 独立全屏 Activity（原 Pager 第 3 页的 WebView 毛玻璃下渲染失效）
-                        startActivity(Intent(this, GlobalMapActivity::class.java))
-                    },
+                    settingsState = settingsState.value,
+                    settingsCallbacks = buildSettingsCallbacks(),
                     noticeUnread = noticeUnread,
                     onBellClick = {
                         // 点铃铛进公告页：打开即视为已读，红点消除
@@ -128,6 +131,7 @@ class MainActivity : AppCompatActivity() {
 
         uiState.value = uiState.value.copy(favorites = FavoritesManager.getFavorites())
         checkNotice()
+        loadSettingsState()
 
         // 数据源连通性（顺带统计线路总数给"总线路"色块）
         lifecycleScope.launch {
@@ -387,6 +391,94 @@ class MainActivity : AppCompatActivity() {
                 putExtra("siteId", siteId)
             }
         )
+    }
+
+    // ==================== 设置页（到站提醒通知渠道） ====================
+
+    /** 从 ly_bus_prefs 装载设置状态（开关 + 岛收起档位 + 提醒提前量） */
+    private fun loadSettingsState() {
+        val p = prefs()
+        val islandSupported = IslandNotificationHelper.isSupported(this)
+        settingsState.value = SettingsUiState(
+            islandSupported = islandSupported,
+            notifyIsland = islandSupported && p.getBoolean(NotificationHelper.KEY_ISLAND, false),
+            islandDismissMode = p.getString(NotificationHelper.KEY_DISMISS_MODE, "30") ?: "30",
+            notifyBar = p.getBoolean(NotificationHelper.KEY_BAR, true),
+            notifyFloat = p.getBoolean(NotificationHelper.KEY_FLOAT, true),
+            notifyToast = p.getBoolean(NotificationHelper.KEY_TOAST, true),
+            vibrateLong = p.getBoolean(NotificationHelper.KEY_VIBRATE_LONG, false),
+            reminderThreshold = getSharedPreferences("reminder_prefs", MODE_PRIVATE)
+                .getInt("threshold", 1),
+        )
+    }
+
+    /** 设置页回调：写 prefs + 权限引导 + 打开开关时发一条真实提醒看效果（领导 app 同款） */
+    private fun buildSettingsCallbacks() = SettingsCallbacks(
+        onIslandToggle = { on ->
+            prefs().edit().putBoolean(NotificationHelper.KEY_ISLAND, on).apply()
+            settingsState.value = settingsState.value.copy(notifyIsland = on)
+            if (on) ensurePostPermission { NotificationHelper.preview(this, "island") }
+        },
+        onIslandDismissModePick = { mode ->
+            prefs().edit().putString(NotificationHelper.KEY_DISMISS_MODE, mode).apply()
+            settingsState.value = settingsState.value.copy(islandDismissMode = mode)
+        },
+        onBarToggle = { on ->
+            prefs().edit().putBoolean(NotificationHelper.KEY_BAR, on).apply()
+            settingsState.value = settingsState.value.copy(notifyBar = on)
+            if (on) ensurePostPermission { NotificationHelper.preview(this, "bar") }
+        },
+        onFloatToggle = { on ->
+            prefs().edit().putBoolean(NotificationHelper.KEY_FLOAT, on).apply()
+            settingsState.value = settingsState.value.copy(notifyFloat = on)
+            if (on) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                    !android.provider.Settings.canDrawOverlays(this)
+                ) {
+                    android.widget.Toast.makeText(
+                        this, "请允许悬浮窗权限以开启悬浮窗提醒",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                    startActivity(
+                        Intent(
+                            android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            android.net.Uri.parse("package:$packageName")
+                        )
+                    )
+                } else {
+                    NotificationHelper.preview(this, "float")
+                }
+            }
+        },
+        onToastToggle = { on ->
+            prefs().edit().putBoolean(NotificationHelper.KEY_TOAST, on).apply()
+            settingsState.value = settingsState.value.copy(notifyToast = on)
+            if (on) NotificationHelper.preview(this, "toast")
+        },
+        onVibrateLongToggle = { on ->
+            prefs().edit().putBoolean(NotificationHelper.KEY_VIBRATE_LONG, on).apply()
+            settingsState.value = settingsState.value.copy(vibrateLong = on)
+        },
+        onThresholdPick = { n ->
+            getSharedPreferences("reminder_prefs", MODE_PRIVATE)
+                .edit().putInt("threshold", n).apply()
+            settingsState.value = settingsState.value.copy(reminderThreshold = n)
+        },
+    )
+
+    /** Android 13+ 通知权限：已授权直接执行，否则发起申请（授权后再次打开开关即可看效果） */
+    private fun ensurePostPermission(onGranted: () -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            onGranted()
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            onGranted()
+        } else {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+        }
     }
 
     // ==================== 公告（铃铛 + 红点） ====================

@@ -193,8 +193,10 @@ class LineDetailActivity : AppCompatActivity() {
             ) {
                 reminderNotified = true
                 val distText = formatDistance(nearest.distance)
+                val siteName = uiState.value.stations
+                    .firstOrNull { it.siteId == selectedSiteId }?.siteName ?: ""
                 NotificationHelper.showArrivalNotification(
-                    this@LineDetailActivity, lineName, nearest.stationsAway, distText
+                    this@LineDetailActivity, lineName, nearest.stationsAway, distText, siteName
                 )
                 AppLogger.log("Detail", "Arrival notification sent: ${nearest.stationsAway}站")
             }
@@ -225,7 +227,7 @@ class LineDetailActivity : AppCompatActivity() {
         if (reminderActive) {
             Toast.makeText(
                 this,
-                "到站提醒已开启（${reminderThreshold}站内提醒，支持悬浮窗+震动）",
+                "到站提醒已开启（${reminderThreshold}站内提醒）",
                 Toast.LENGTH_SHORT
             ).show()
             // Android 13+ 通知权限
