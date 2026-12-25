@@ -1,11 +1,6 @@
 package com.liyang.bus.ui
 
 import android.annotation.SuppressLint
-import android.webkit.JavascriptInterface
-import android.webkit.WebChromeClient
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -48,22 +43,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import com.liyang.bus.FavLine
 import com.liyang.bus.FavoritesManager
 import com.liyang.bus.api.BusApi
-import com.liyang.bus.api.MapTileProxy
-import com.liyang.bus.util.AppLogger
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.basic.Card
@@ -150,7 +136,7 @@ private val tabItems = listOf(
 private val glassTabItems = tabItems.map { GlassNavigationItem(icon = it.icon, label = it.label) }
 private val GlassTabWidth = 80.dp
 
-private val tabTitles = listOf("溧阳公交", "收藏", "路线图")
+private val tabTitles = listOf("溧阳公交", "收藏")
 
 // ==================== 主界面 ====================
 
@@ -172,10 +158,11 @@ fun MainScreen(
     onNearbyClick: () -> Unit,
     onSearchClick: () -> Unit,
     onTransferClick: () -> Unit,
+    onMapTabClick: () -> Unit,
     noticeUnread: Boolean,
     onBellClick: () -> Unit,
 ) {
-    val pagerState = rememberPagerState(initialPage = currentPage, pageCount = { 3 })
+    val pagerState = rememberPagerState(initialPage = currentPage, pageCount = { 2 })
     val topAppBarState = rememberTopAppBarState()
     val scrollBehavior = MiuixScrollBehavior(topAppBarState)
     val backdrop = rememberBlurBackdrop(enableBlur = true)
@@ -195,7 +182,7 @@ fun MainScreen(
             }
         },
         bottomBar = {
-            BottomTabSlot(backdrop, pagerState, onPageSelect)
+            BottomTabSlot(backdrop, pagerState, onPageSelect, onMapTabClick)
         },
         contentWindowInsets = WindowInsets.navigationBars,
     ) { padding ->
@@ -223,7 +210,7 @@ fun MainScreen(
                         onNearbyClick = onNearbyClick,
                         onSearchClick = onSearchClick,
                         onTransferClick = onTransferClick,
-                        onMapTab = { scope.launch { pagerState.animateScrollToPage(2) } },
+                        onMapTab = onMapTabClick,
                     )
                     1 -> FavoritesTab(
                         state = state,
@@ -232,7 +219,6 @@ fun MainScreen(
                         onFavoriteClick = onFavoriteClick,
                         onFavoritesChange = onFavoritesChange,
                     )
-                    2 -> GlobalMapTab(onLineClick = onStationLineClick)
                 }
             }
         }
@@ -288,6 +274,7 @@ private fun BottomTabSlot(
     backdrop: Backdrop?,
     pagerState: PagerState,
     onPageSelect: (Int) -> Unit,
+    onMapTabClick: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var selectedIndex by remember { mutableIntStateOf(pagerState.currentPage) }
@@ -306,8 +293,13 @@ private fun BottomTabSlot(
             selectedIndex = selectedIndex,
             onSelect = { index ->
                 selectedIndex = index
-                onPageSelect(index)
-                scope.launch { pagerState.animateScrollToPage(index) }
+                if (index == 2) {
+                    // 路线图 = 独立全屏 Activity（GlobalMapActivity），不再滚动 Pager
+                    onMapTabClick()
+                } else {
+                    onPageSelect(index)
+                    scope.launch { pagerState.animateScrollToPage(index) }
+                }
             },
             backdrop = backdrop,
             modifier = Modifier.widthIn(max = GlassTabWidth * glassTabItems.size),
@@ -518,209 +510,6 @@ private fun streamLabel(stream: Int): String = when (stream) {
     1 -> "回程"
     else -> "默认"
 }
-
-// ==================== Tab 2：路线图（全局 Leaflet 地图） ====================
-
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
-private fun GlobalMapTab(onLineClick: (lineId: String, lineName: String, siteId: String) -> Unit) {
-    val context = LocalContext.current
-    val webRef = remember { java.util.concurrent.atomic.AtomicReference<WebView?>(null) }
-    val tileScope = rememberCoroutineScope()
-    var webReady by remember { mutableStateOf(false) }
-    var pushed by remember { mutableStateOf(false) }
-
-    AndroidView(
-        modifier = Modifier.fillMaxSize(),
-        factory = { ctx ->
-            WebView(ctx).apply {
-                webRef.set(this)
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.allowContentAccess = true
-                webChromeClient = object : WebChromeClient() {
-                    override fun onConsoleMessage(consoleMessage: android.webkit.ConsoleMessage?): Boolean {
-                        consoleMessage?.let { AppLogger.log("GlobalMapJS", "${it.messageLevel()}: ${it.message()}") }
-                        return true
-                    }
-                }
-                addJavascriptInterface(object {
-                    @JavascriptInterface
-                    fun onMapReady() {
-                        webReady = true
-                    }
-
-                    @JavascriptInterface
-                    fun onLineClicked(lineCode: String, lineName: String) {
-                        onLineClick(lineCode, lineName, "")
-                    }
-
-                    /** 瓦片请求：OkHttp 拉取后回注 base64（绕开 WebView 网络栈） */
-                    @JavascriptInterface
-                    fun requestTile(z: Int, x: Int, y: Int) {
-                        tileScope.launch(Dispatchers.IO) {
-                            val b64 = MapTileProxy.fetchBase64(z, x, y)
-                            if (b64 != null) {
-                                val id = "$z-$x-$y"
-                                val web = webRef.get() ?: return@launch
-                                web.post {
-                                    web.evaluateJavascript(
-                                        "window.__setTile && window.__setTile('$id', 'data:image/png;base64,$b64')",
-                                        null
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }, "AndroidBridge")
-                webViewClient = object : WebViewClient() {
-                    override fun onPageFinished(view: WebView?, url: String?) {
-                        super.onPageFinished(view, url)
-                        webReady = true
-                    }
-                }
-                loadDataWithBaseURL("file:///android_asset/leaflet/", globalMapHtml(), "text/html", "UTF-8", null)
-            }
-        },
-        onRelease = { webRef.get()?.destroy() },
-    )
-
-    // 数据：全量站点按 lineCode 分组 → 折线（内存缓存，1h 有效）
-    LaunchedEffect(Unit) {
-        if (pushed) return@LaunchedEffect
-        val dataJson = withContext(Dispatchers.IO) {
-            try {
-                val nameMap = BusApi.lineNameMap()
-                val all = BusApi.allStations()
-                val lines = all
-                    .groupBy { it.lineCode }
-                    .mapNotNull { (code, sts) ->
-                        val pts = sts.sortedBy { it.orderNo.toIntOrNull() ?: 0 }.map { it.lat to it.lng }
-                        if (pts.size >= 2) {
-                            JSONObject()
-                                .put("lineCode", code)
-                                .put("lineName", nameMap[code] ?: (code + "路"))
-                                .put("points", JSONArray(pts.map { JSONArray().put(it.first).put(it.second) }))
-                        } else null
-                    }
-                JSONObject().put("lines", JSONArray(lines))
-            } catch (e: Exception) {
-                JSONObject().put("lines", JSONArray())
-            }
-        }
-        var waited = 0
-        while (!webReady && waited < 40) {
-            delay(250)
-            waited++
-        }
-        if (webReady) {
-            AppLogger.log("GlobalMapJS", "push data: lines=${dataJson.optJSONArray("lines")?.length() ?: 0}")
-            webRef.get()?.evaluateJavascript(
-                "window.__pushGlobalData && window.__pushGlobalData($dataJson)",
-                null
-            )
-            pushed = true
-        }
-    }
-}
-
-private fun globalMapHtml(): String = """
-<!DOCTYPE html>
-<html>
-<head>
-<meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-<link rel="stylesheet" href="leaflet.css"/>
-<script src="leaflet.js"></script>
-<style>
-    html,body { height:100%; margin:0; padding:0; background:#35383e; }
-    #map { position:fixed; top:0; left:0; right:0; bottom:0; background:#35383e; }
-    .leaflet-container { background:#35383e; font-family:sans-serif; }
-    .zoom-ctl { position:fixed; right:14px; bottom:30px; z-index:1100; display:flex; flex-direction:column; }
-    .zoom-ctl button { width:46px; height:46px; margin-top:8px; border-radius:13px;
-        border:1px solid rgba(255,255,255,0.22); background:rgba(38,40,46,0.92);
-        color:#fff; font-size:26px; line-height:1; }
-    .zoom-ctl button:active { background:rgba(70,74,84,0.95); }
-    .zoom-ctl button:first-child { margin-top:0; }
-    .line-label { background:transparent; border:none; box-shadow:none;
-        color:#eee; font-size:13px; font-weight:600; white-space:nowrap; text-shadow:0 0 3px #000,0 0 3px #000; }
-    .you-label { background:rgba(20,20,20,0.9); color:#fff; border-radius:8px;
-        padding:2px 8px; font-size:13px; font-weight:bold; border:1px solid rgba(255,255,255,0.5); }
-    .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(0.95) contrast(0.9) saturate(0.5); }
-</style>
-</head>
-<body>
-<div id="map"></div>
-<div class="zoom-ctl">
-    <button id="zoomIn" type="button">+</button>
-    <button id="zoomOut" type="button">−</button>
-</div>
-<script>
-console.log('PAGE_START');
-</script>
-<script>
-console.log('LEAFLET_TYPE=' + (typeof L));
-var map = L.map('map', { zoomControl: false }).setView([31.548, 119.477], 12);
-document.getElementById('zoomIn').addEventListener('click', function() { map.zoomIn(); });
-document.getElementById('zoomOut').addEventListener('click', function() { map.zoomOut(); });
-// 瓦片走 Kotlin OkHttp 代理（绕开 WebView 网络栈，防公司网 QUIC 失败整图黑）
-var ProxyLayer = L.TileLayer.extend({
-    createTile: function(coords) {
-        var tile = L.DomUtil.create('img', 'leaflet-tile');
-        tile.width = 256; tile.height = 256;
-        var id = coords.z + '-' + coords.x + '-' + coords.y;
-        tile.setAttribute('data-tid', id);
-        tile.onload = function() { L.DomUtil.addClass(tile, 'leaflet-tile-loaded'); };
-        try { AndroidBridge.requestTile(coords.z, coords.x, coords.y); } catch(e) {}
-        return tile;
-    }
-});
-new ProxyLayer({ maxZoom: 18, minZoom: 9, subdomains: '1234', noWrap: true }).addTo(map);
-window.__setTile = function(id, dataUri) {
-    var el = document.querySelector('.leaflet-tile[data-tid="' + id + '"]');
-    if (el && !el.getAttribute('src')) el.setAttribute('src', dataUri);
-};
-var layer = L.layerGroup().addTo(map);
-var allBounds = null;
-var LINE_COLORS = ['#E8E8E8','#90CAF9','#A5D6A7','#FFCC80','#CE93D8','#F48FB1','#80DEEA','#FFF176'];
-window.__pushGlobalData = function(data) {
-    var lines = data.lines || [];
-    console.log('PUSH_CALLED lines=' + lines.length);
-    lines.forEach(function(l, li) {
-        var pts = l.points.map(function(p) { return [p[0], p[1]]; });
-        var color = LINE_COLORS[li % LINE_COLORS.length];
-        var pl = L.polyline(pts, { color: color, weight: 3, opacity: 0.8 });
-        pl.addTo(layer);
-        pl.on('click', function() { AndroidBridge.onLineClicked(l.lineCode, l.lineName); });
-        var mid = pts[Math.floor(pts.length / 2)];
-        L.marker(mid, {
-            icon: L.divIcon({ className: '', html: '<div class="line-label">' + l.lineName + '</div>', iconSize: [60, 16], iconAnchor: [30, 8] }),
-            interactive: false
-        }).addTo(layer);
-        var bd = pl.getBounds().pad(0.05);
-        allBounds = allBounds ? allBounds.extend(bd) : bd;
-    });
-    if (allBounds) { map.fitBounds(allBounds, { maxZoom: 13 }); console.log('FIT_BOUNDS OK'); }
-    else { console.log('NO_BOUNDS'); }
-    setTimeout(function() {
-        console.log('PATHS=' + document.querySelectorAll('.leaflet-overlay-pane path').length +
-            ' MAPSIZE=' + map.getSize().x + 'x' + map.getSize().y +
-            ' ZOOM=' + map.getZoom() +
-            ' TILES=' + document.querySelectorAll('.leaflet-tile-loaded').length);
-    }, 1500);
-    if (navigator.geolocation) {
-        navigator.geolocation.getCurrentPosition(function(pos) {
-            L.marker([pos.coords.latitude, pos.coords.longitude], {
-                icon: L.divIcon({ className: '', html: '<div class="you-label">我在这</div>', iconSize: [56, 20], iconAnchor: [28, 10] }),
-                interactive: false
-            }).addTo(map);
-        }, null, { timeout: 5000 });
-    }
-};
-</script>
-</body>
-</html>
-""".trimIndent()
 
 // ==================== 状态色块区（1 大 + 2 小，领导 app 同款 masonry） ====================
 

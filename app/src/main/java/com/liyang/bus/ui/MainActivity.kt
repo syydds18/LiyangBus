@@ -109,6 +109,10 @@ class MainActivity : AppCompatActivity() {
                     onTransferClick = {
                         startActivity(Intent(this, TransferActivity::class.java))
                     },
+                    onMapTabClick = {
+                        // 路线图 = 独立全屏 Activity（原 Pager 第 3 页的 WebView 毛玻璃下渲染失效）
+                        startActivity(Intent(this, GlobalMapActivity::class.java))
+                    },
                     noticeUnread = noticeUnread,
                     onBellClick = {
                         // 点铃铛进公告页：打开即视为已读，红点消除

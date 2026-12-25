@@ -73,6 +73,11 @@
             android:label="公告"
             android:parentActivityName=".ui.MainActivity" />
 
+        <activity
+            android:name=".ui.GlobalMapActivity"
+            android:label="路线图"
+            android:parentActivityName=".ui.MainActivity" />
+
         <service
             android:name=".service.FloatingWindowService"
             android:exported="false" />
