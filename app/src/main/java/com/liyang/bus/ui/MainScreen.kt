@@ -52,6 +52,7 @@ import com.liyang.bus.FavLine
 import com.liyang.bus.FavoritesManager
 import com.liyang.bus.R
 import com.liyang.bus.api.BusApi
+import com.liyang.bus.reminder.ReminderEntry
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
@@ -116,9 +117,9 @@ data class MainUiState(
     val favorites: List<FavLine> = emptyList(),
     val nextBus: MainNextBus = MainNextBus(),
     val lineCount: Int = -1,
-    // 到站提醒已开启（在详情页设置，首页展示预览卡片）
+    // 到站提醒已开启（在详情页设置，首页逐路展示详情）
     val reminderActive: Boolean = false,
-    val reminderDetail: String = "",
+    val reminderEntries: List<ReminderEntry> = emptyList(),
 )
 
 private val StatusGreen = Color(0xFF4CAF50)
@@ -341,10 +342,10 @@ private fun HomeTab(
             )
         }
 
-        // ①.5 到站提醒预览（详情页开启提醒后显示，无 emoji）
+        // ①.5 到站提醒预览（详情页开启提醒后显示，逐路列出，无 emoji）
         if (state.reminderActive) {
             item(key = "reminder-preview") {
-                ReminderPreviewCard(detail = state.reminderDetail)
+                ReminderPreviewCard(entries = state.reminderEntries)
             }
         }
 
@@ -559,9 +560,9 @@ private fun StatCard(
 
 // ==================== 列表行 ====================
 
-/** 到站提醒预览卡片（详情页开启提醒后在首页显示，纯文字无 emoji） */
+/** 到站提醒预览卡片（详情页开启提醒后在首页显示，每路一行显示详情，纯文字无 emoji） */
 @Composable
-private fun ReminderPreviewCard(detail: String) {
+private fun ReminderPreviewCard(entries: List<ReminderEntry>) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -579,20 +580,29 @@ private fun ReminderPreviewCard(detail: String) {
                 modifier = Modifier.size(20.dp),
             )
             Spacer(Modifier.size(12.dp))
-            Column {
+            Column(Modifier.weight(1f)) {
                 Text(
-                    text = "到站提醒",
+                    text = if (entries.size > 1) "到站提醒 · ${entries.size}路" else "到站提醒",
                     style = MiuixTheme.textStyles.title3,
                     color = TextPrimaryColor,
                     fontWeight = FontWeight.SemiBold,
                 )
-                if (detail.isNotEmpty()) {
+                if (entries.isEmpty()) {
                     Text(
-                        text = detail,
+                        text = "监听服务运行中",
                         style = MiuixTheme.textStyles.body2,
                         color = TextPrimaryColor.copy(alpha = 0.6f),
-                        maxLines = 1,
+                    )
+                }
+                entries.forEach { e ->
+                    val mode = if (e.mode == 0) "到站提醒" else "车上提醒"
+                    Text(
+                        text = "${e.lineName}（${e.directionLabel}）→ ${e.siteName} · $mode · 提前${e.threshold}站",
+                        style = MiuixTheme.textStyles.body2,
+                        color = TextPrimaryColor.copy(alpha = 0.6f),
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp),
                     )
                 }
             }

@@ -176,15 +176,9 @@ class MainActivity : AppCompatActivity() {
     /** 读取多路到站提醒列表（首页预览卡片 + 设置页管理列表用） */
     private fun refreshReminderState() {
         val entries = ReminderStore.all(this)
-        val first = entries.firstOrNull()
-        val detail = when {
-            entries.isEmpty() || first == null -> ""
-            entries.size == 1 -> "${first.lineName} · ${first.siteName}"
-            else -> "${first.lineName} · ${first.siteName} 等${entries.size}路"
-        }
         uiState.value = uiState.value.copy(
             reminderActive = entries.isNotEmpty(),
-            reminderDetail = if (entries.isNotEmpty()) detail else ""
+            reminderEntries = entries
         )
     }
 
