@@ -116,6 +116,8 @@ data class MainUiState(
     val nearby: List<BusApi.StationResult> = emptyList(),
     val favorites: List<FavLine> = emptyList(),
     val nextBus: MainNextBus = MainNextBus(),
+    /** 每条收藏（线路+方向）的下一班状态，key="lineId:stream"，首页收藏行逐条展示 */
+    val nextBuses: Map<String, MainNextBus> = emptyMap(),
     val lineCount: Int = -1,
     // 到站提醒已开启（在详情页设置，首页逐路展示详情）
     val reminderActive: Boolean = false,
@@ -369,14 +371,14 @@ private fun HomeTab(
             }
         }
 
-        // ③ 收藏线路（首页固定展示，首条带实时下一班状态）
+        // ③ 收藏线路（首页固定展示，每行按各自收藏方向带实时下一班状态）
         if (state.favorites.isNotEmpty()) {
             item(key = "fav-title") { SectionTitle("收藏线路") }
-            state.favorites.take(5).forEachIndexed { index, fav ->
-                item(key = "fav-${fav.lineId}") {
+            state.favorites.take(5).forEach { fav ->
+                item(key = "fav-${fav.lineId}-${fav.defaultStream}") {
                     FavoriteLineRow(
                         fav = fav,
-                        nextBusStatus = if (index == 0) state.nextBus.status else null,
+                        nextBusStatus = state.nextBuses["${fav.lineId}:${fav.defaultStream}"]?.status,
                         onClick = { onFavoriteClick(fav) },
                     )
                 }
@@ -654,7 +656,7 @@ private fun EmptyRow(text: String) {
     )
 }
 
-/** 收藏线路行（首页）：首条线路带实时下一班状态 */
+/** 收藏线路行（首页）：线路名带方向，副行显示该方向实时下一班状态 */
 @Composable
 private fun FavoriteLineRow(
     fav: FavLine,
@@ -684,7 +686,7 @@ private fun FavoriteLineRow(
             Spacer(modifier = Modifier.size(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = fav.lineName,
+                    text = "${fav.lineName}（${if (fav.defaultStream == 1) "回程" else "去程"}）",
                     style = MiuixTheme.textStyles.body1,
                     color = MiuixTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.Medium,

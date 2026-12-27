@@ -474,7 +474,7 @@ object BusApi {
                         lastTime = row?.lastTime ?: "",
                         nextBusText = text,
                         isFav = try {
-                            com.liyang.bus.FavoritesManager.isFavorite(lineId)
+                            com.liyang.bus.FavoritesManager.isFavoriteAny(lineId)
                         } catch (_: Exception) {
                             false
                         }

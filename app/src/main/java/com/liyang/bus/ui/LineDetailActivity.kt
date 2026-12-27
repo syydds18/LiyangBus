@@ -80,7 +80,7 @@ class LineDetailActivity : AppCompatActivity() {
             reminderThreshold = entry.threshold
             reminderMode = entry.mode
         }
-        uiState.value = uiState.value.copy(isFavorite = FavoritesManager.isFavorite(lineId))
+        uiState.value = uiState.value.copy(isFavorite = FavoritesManager.isFavorite(lineId, stream.toIntOrNull() ?: 0))
 
         setContent {
             val baseStyles = MiuixTheme.textStyles
@@ -224,15 +224,18 @@ class LineDetailActivity : AppCompatActivity() {
             reminderThreshold = entry.threshold
             reminderMode = entry.mode
         }
-        // 已收藏的线路：方向 tab 切换即更新收藏方向（首页色块按此方向取下一班）
-        if (FavoritesManager.isFavorite(lineId)) FavoritesManager.setDefaultStream(lineId, stream.toIntOrNull() ?: 0)
-        uiState.value = uiState.value.copy(stream = stream, reminderActive = reminderActive)
+        // 方向级收藏：切方向 tab 只刷新星标状态，不改动已收藏的方向
+        uiState.value = uiState.value.copy(
+            stream = stream,
+            reminderActive = reminderActive,
+            isFavorite = FavoritesManager.isFavorite(lineId, stream.toIntOrNull() ?: 0),
+        )
         refreshData()
     }
 
     private fun onFavoriteToggle() {
-        val nowFav = FavoritesManager.toggleFavorite(lineId, lineName)
-        if (nowFav) FavoritesManager.setDefaultStream(lineId, stream.toIntOrNull() ?: 0)
+        // 收藏当前方向（切到另一方向 tab 可再收藏另一方向）
+        val nowFav = FavoritesManager.toggleFavorite(lineId, lineName, stream.toIntOrNull() ?: 0)
         uiState.value = uiState.value.copy(isFavorite = nowFav)
         Toast.makeText(this, if (nowFav) "已收藏" else "已取消收藏", Toast.LENGTH_SHORT).show()
     }

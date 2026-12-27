@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import com.liyang.bus.FavLine
 import com.liyang.bus.FavoritesManager
 import com.liyang.bus.api.BusApi
 import com.liyang.bus.api.Realtime
@@ -28,8 +29,11 @@ import com.liyang.bus.util.IslandNotificationHelper
 import com.liyang.bus.util.LocationHelper
 import com.liyang.bus.util.NotificationHelper
 import com.liyang.bus.util.SimLocation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -109,7 +113,7 @@ class MainActivity : AppCompatActivity() {
                     stationLinesLoading = stationLinesLoading,
                     onStationClick = ::onStationClick,
                     onStationLineClick = ::openLineDetail,
-                    onFavoriteClick = { fav -> openLineDetail(fav.lineId, fav.lineName, "") },
+                    onFavoriteClick = { fav -> openLineDetail(fav.lineId, fav.lineName, "", fav.defaultStream.coerceIn(0, 1)) },
                     onNearbyClick = { },
                     onSearchClick = {
                         startActivity(Intent(this, SearchActivity::class.java))
@@ -251,81 +255,107 @@ class MainActivity : AppCompatActivity() {
     // ==================== 下一班车（色块大块） ====================
 
     /**
-     * 取收藏首条线路：找离用户最近的站点 → getNearestBus 拿"剩余站数+距离"。
+     * 收藏色块：每条收藏（线路+方向）按各自收藏方向算"下一班/剩站/距离"，
+     * 首页收藏行逐条展示自己的状态；首条同时供大卡展示。
      * 无收藏时显示占位提示。
      */
     private fun loadNextBus() {
         nextBusJob?.cancel()
-        val fav = uiState.value.favorites.firstOrNull() ?: run {
+        val favs = uiState.value.favorites.take(5)
+        if (favs.isEmpty()) {
             uiState.value = uiState.value.copy(
                 nextBus = MainNextBus(
                     hasFavorite = false,
                     lineName = "收藏线路后显示下一班",
                     status = "点击底部收藏 Tab 添加",
                     ok = true,
-                )
+                ),
+                nextBuses = emptyMap(),
             )
             return
         }
-        val stream = if (fav.defaultStream == 1) "1" else "0"
-        val depTitle = if (stream == "1") "回程下一班" else "去程下一班"
-        uiState.value = uiState.value.copy(
-            nextBus = MainNextBus(
+        val keyOf = { fav: FavLine -> "${fav.lineId}:${fav.defaultStream.coerceIn(0, 1)}" }
+        val placeholder = { fav: FavLine ->
+            MainNextBus(
                 hasFavorite = true,
                 lineName = fav.lineName,
                 status = "查询中…",
                 ok = true,
-                nextDepTitle = depTitle,
+                nextDepTitle = if (fav.defaultStream == 1) "回程下一班" else "去程下一班",
             )
+        }
+        uiState.value = uiState.value.copy(
+            nextBuses = favs.associate { fav -> keyOf(fav) to placeholder(fav) },
+            nextBus = placeholder(favs.first()),
         )
         nextBusJob = lifecycleScope.launch {
             try {
-                val stations = BusApi.getLineStations(fav.lineId)
-                val nearest = stations.minByOrNull {
-                    haversineM(lat, lon, it.lat, it.lon)
+                val results = withContext(Dispatchers.IO) {
+                    favs.map { fav ->
+                        async {
+                            try {
+                                computeNextBus(fav)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                AppLogger.log("Main", "nextBus failed ${fav.lineId}:stream=${fav.defaultStream}: ${e.message}")
+                                MainNextBus(true, fav.lineName, "查询失败", ok = false)
+                            }
+                        }
+                    }.awaitAll()
                 }
-                if (nearest == null) {
-                    uiState.value = uiState.value.copy(
-                        nextBus = MainNextBus(true, fav.lineName, "暂无站点数据", ok = true,
-                            secondBus = "—", nextDepTitle = depTitle, nextDep = nextDeparture(fav.lineId, stream))
-                    )
-                    return@launch
-                }
-                val nb = BusApi.getNearestBus(fav.lineId, nearest.siteId, stream)
-                val text: String
-                val ok: Boolean
-                when {
-                    nb != null -> {
-                        // 站数 + 距离（米→m/km）；distance<=0 表示车正在该站，不追加距离
-                        val d = if (nb.distance > 0) " · ${fmtKm(nb.distance)}" else ""
-                        text = "距 ${nearest.siteName} 约 ${nb.stationsAway} 站$d"
-                        ok = true
-                    }
-                    else -> {
-                        // 区分"整线无车"与"本方向暂无来车"：两个方向的实时位置都空才算无车运营
-                        val otherStream = if (stream == "1") "0" else "1"
-                        val anyBusOnLine = runCatching {
-                            Realtime.session(fav.lineId, stream).positions.isNotEmpty() ||
-                                Realtime.session(fav.lineId, otherStream).positions.isNotEmpty()
-                        }.getOrDefault(false)
-                        text = if (anyBusOnLine) "本方向暂无来车" else "当前无车运营"
-                        ok = false
-                    }
-                }
-                val second = secondBusInfo(fav.lineId, stream, nearest.siteId)
-                val dep = nextDeparture(fav.lineId, stream)
                 uiState.value = uiState.value.copy(
-                    nextBus = MainNextBus(true, fav.lineName, text, ok = ok,
-                        secondBus = second, nextDepTitle = depTitle, nextDep = dep)
+                    nextBuses = favs.zip(results).associate { (f, r) -> keyOf(f) to r },
+                    nextBus = results.first(),
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 AppLogger.log("Main", "nextBus failed: ${e.message}")
                 uiState.value = uiState.value.copy(
-                    nextBus = MainNextBus(true, fav.lineName, "查询失败", ok = false,
-                        nextDepTitle = depTitle)
+                    nextBus = MainNextBus(true, favs.first().lineName, "查询失败", ok = false),
                 )
             }
         }
+    }
+
+    /** 单条收藏：按收藏方向找离用户最近的站点 → getNearestBus 拿"剩余站数+距离"。 */
+    private suspend fun computeNextBus(fav: FavLine): MainNextBus {
+        val stream = if (fav.defaultStream == 1) "1" else "0"
+        val depTitle = if (stream == "1") "回程下一班" else "去程下一班"
+        val stations = BusApi.getLineStations(fav.lineId)
+        val nearest = stations.minByOrNull {
+            haversineM(lat, lon, it.lat, it.lon)
+        }
+        if (nearest == null) {
+            return MainNextBus(true, fav.lineName, "暂无站点数据", ok = true,
+                secondBus = "—", nextDepTitle = depTitle, nextDep = nextDeparture(fav.lineId, stream))
+        }
+        val nb = BusApi.getNearestBus(fav.lineId, nearest.siteId, stream)
+        val text: String
+        val ok: Boolean
+        when {
+            nb != null -> {
+                // 站数 + 距离（米→m/km）；distance<=0 表示车正在该站，不追加距离
+                val d = if (nb.distance > 0) " · ${fmtKm(nb.distance)}" else ""
+                text = "距 ${nearest.siteName} 约 ${nb.stationsAway} 站$d"
+                ok = true
+            }
+            else -> {
+                // 区分"整线无车"与"本方向暂无来车"：两个方向的实时位置都空才算无车运营
+                val otherStream = if (stream == "1") "0" else "1"
+                val anyBusOnLine = runCatching {
+                    Realtime.session(fav.lineId, stream).positions.isNotEmpty() ||
+                        Realtime.session(fav.lineId, otherStream).positions.isNotEmpty()
+                }.getOrDefault(false)
+                text = if (anyBusOnLine) "本方向暂无来车" else "当前无车运营"
+                ok = false
+            }
+        }
+        val second = secondBusInfo(fav.lineId, stream, nearest.siteId)
+        val dep = nextDeparture(fav.lineId, stream)
+        return MainNextBus(true, fav.lineName, text, ok = ok,
+            secondBus = second, nextDepTitle = depTitle, nextDep = dep)
     }
 
     /** 米 → "800m" / "3.2km" */
@@ -412,9 +442,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun openLineDetail(lineId: String, lineName: String, siteId: String) {
-        val fav = FavoritesManager.getFavorites().find { it.lineId == lineId }
-        val stream = (fav?.defaultStream ?: 0).coerceIn(0, 1)
+    private fun openLineDetail(lineId: String, lineName: String, siteId: String, stream: Int? = null) {
+        // 收藏行带方向进来；其他入口回退到该线路已收藏的方向
+        val favStream = FavoritesManager.getFavorites().find { it.lineId == lineId }?.defaultStream?.coerceIn(0, 1)
+        val stream = (stream ?: favStream ?: 0).toString()
         startActivity(
             Intent(this, LineDetailActivity::class.java).apply {
                 putExtra("lineId", lineId)
