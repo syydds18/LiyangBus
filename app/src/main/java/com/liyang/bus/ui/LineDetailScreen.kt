@@ -1,6 +1,11 @@
 package com.liyang.bus.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -20,25 +25,37 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import com.liyang.bus.R
 import com.liyang.bus.api.BusApi
+import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
@@ -53,10 +70,11 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Alarm
 import top.yukonga.miuix.kmp.icon.symbol.ArrowDown
 import top.yukonga.miuix.kmp.icon.symbol.Car
+import top.yukonga.miuix.kmp.icon.symbol.Date
 import top.yukonga.miuix.kmp.icon.symbol.MapAlbum
 import top.yukonga.miuix.kmp.icon.symbol.Share
+import top.yukonga.miuix.kmp.icon.symbol.Unstar
 import top.yukonga.miuix.kmp.icon.symbol.Starred
-import top.yukonga.miuix.kmp.icon.symbol.Timer
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.symbol.Symbol
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -86,11 +104,10 @@ fun LineDetailScreen(
     onBack: () -> Unit,
     onDirectionToggle: () -> Unit,
     onStationClick: (siteId: String) -> Unit,
+    onBannerReminderClick: () -> Unit,
     onFavoriteToggle: () -> Unit,
     onShare: () -> Unit,
     onMap: () -> Unit,
-    onReminderToggle: () -> Unit,
-    onReminderLongPress: () -> Unit,
     onTimetable: () -> Unit,
     timetableVisible: Boolean,
     timetableTimes: List<BusApi.BusTimeEntry>,
@@ -98,7 +115,9 @@ fun LineDetailScreen(
     onTimetableDismiss: () -> Unit,
     thresholdDialogVisible: Boolean,
     reminderThreshold: Int,
-    onThresholdPick: (Int) -> Unit,
+    reminderMode: Int,
+    onReminderConfigConfirm: (mode: Int, threshold: Int) -> Unit,
+    onReminderConfigDismiss: () -> Unit,
 ) {
     val info = state.lineInfo
     MiuixPageScaffold(
@@ -106,32 +125,9 @@ fun LineDetailScreen(
         onBack = onBack,
         topActions = {
             ActionIcon(
-                symbol = MiuixIcons.Symbol.Alarm,
-                contentDescription = "到站提醒",
-                active = state.reminderActive,
-                onClick = onReminderToggle,
-                onLongClick = onReminderLongPress,
-            )
-            ActionIcon(
-                symbol = MiuixIcons.Symbol.Timer,
-                contentDescription = "时刻表",
-                onClick = onTimetable,
-            )
-            ActionIcon(
                 symbol = MiuixIcons.Symbol.MapAlbum,
                 contentDescription = "路线图",
                 onClick = onMap,
-            )
-            ActionIcon(
-                symbol = MiuixIcons.Symbol.Share,
-                contentDescription = "分享",
-                onClick = onShare,
-            )
-            ActionIcon(
-                symbol = MiuixIcons.Symbol.Starred,
-                contentDescription = "收藏",
-                active = state.isFavorite,
-                onClick = onFavoriteToggle,
             )
         },
     ) { padding, scrollBehavior ->
@@ -181,6 +177,7 @@ fun LineDetailScreen(
                 val firstTime = if (currentStream == "0") info?.firstTime1.orEmpty() else info?.firstTime2.orEmpty()
                 val lastTime = if (currentStream == "0") info?.lastTime1.orEmpty() else info?.lastTime2.orEmpty()
 
+                Box(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
@@ -201,7 +198,7 @@ fun LineDetailScreen(
                             onClick = onDirectionToggle,
                         )
                     }
-                    // 当前所在站提示（#4）：点任意站点即可切换"当前站"
+                    // 目标站提示：点任意站点即可切换（等车=所在站 / 车上=目的站）
                     if (state.selectedSiteId.isNotEmpty()) {
                         item(key = "at-station") {
                             val atName = state.stations
@@ -215,13 +212,13 @@ fun LineDetailScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        text = "📍",
-                                        style = MiuixTheme.textStyles.footnote1,
-                                        modifier = Modifier.padding(end = 4.dp),
-                                    )
-                                    Text(
                                         text = buildString {
-                                            append("所在站：").append(atName).append(" · 点任意站点切换")
+                                            append(
+                                                if (reminderMode == com.liyang.bus.util.NotificationHelper.MODE_RIDE)
+                                                    "目的地："
+                                                else "所在站："
+                                            )
+                                            append(atName).append(" · 点站点切换")
                                         },
                                         style = MiuixTheme.textStyles.footnote1,
                                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
@@ -242,12 +239,13 @@ fun LineDetailScreen(
                                     .find { it.siteId == state.selectedSiteId }
                                     ?.status,
                                 reminderActive = state.reminderActive,
+                                onReminderClick = onBannerReminderClick,
                             )
                         }
                     }
                     item(key = "stations-title") {
                         Text(
-                            text = "站点（${filtered.size}）· 点击站点查该站来车",
+                            text = "站点（${filtered.size}）· 点击站点查看距离",
                             style = MiuixTheme.textStyles.footnote1,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                             modifier = Modifier.padding(start = 20.dp, top = 10.dp, bottom = 2.dp),
@@ -263,6 +261,36 @@ fun LineDetailScreen(
                             onClick = { onStationClick(st.siteId) },
                         )
                     }
+                }
+                // 右下角悬浮球：时刻表 + 收藏 + 分享（原顶栏按钮）
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(
+                            end = 20.dp,
+                            bottom = padding.calculateBottomPadding() + 12.dp,
+                        ),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    FloatingBall(
+                        symbol = MiuixIcons.Symbol.Date,
+                        contentDescription = "时刻表",
+                        onClick = onTimetable,
+                    )
+                    FloatingBall(
+                        // 收藏状态用"实心 vs 描边"区分，不用颜色
+                        // 注意 MUIX 命名反直觉: Unstar=实心星, Starred=描边星
+                        symbol = if (state.isFavorite) MiuixIcons.Symbol.Unstar else MiuixIcons.Symbol.Starred,
+                        contentDescription = if (state.isFavorite) "取消收藏" else "收藏",
+                        onClick = onFavoriteToggle,
+                    )
+                    FloatingBall(
+                        symbol = MiuixIcons.Symbol.Share,
+                        contentDescription = "分享",
+                        onClick = onShare,
+                    )
+                }
                 }
             }
         }
@@ -285,10 +313,14 @@ fun LineDetailScreen(
             onDismiss = onTimetableDismiss,
             directionText = dialogDirection,
         )
-        ThresholdDialog(
+        ReminderConfigDialog(
             visible = thresholdDialogVisible,
             threshold = reminderThreshold,
-            onPick = onThresholdPick,
+            mode = reminderMode,
+            targetStationName = state.stations
+                .find { it.siteId == state.selectedSiteId }?.siteName.orEmpty(),
+            onConfirm = onReminderConfigConfirm,
+            onDismiss = onReminderConfigDismiss,
         )
     }
 }
@@ -328,6 +360,31 @@ private fun ActionIcon(
     }
 }
 
+/** 右下角悬浮球：圆形底 + 图标；active 时图标高亮（收藏选中态） */
+@Composable
+private fun FloatingBall(
+    symbol: top.yukonga.miuix.kmp.symbol.VariableSymbol,
+    contentDescription: String,
+    onClick: () -> Unit,
+    active: Boolean = false,
+) {
+    Box(
+        modifier = Modifier
+            .size(52.dp)
+            .clip(CircleShape)
+            .background(MiuixTheme.colorScheme.surfaceContainerHighest)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Symbol(
+            symbol = symbol,
+            contentDescription = contentDescription,
+            tint = if (active) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+            modifier = Modifier.size(24.dp),
+        )
+    }
+}
+
 /** 方向卡：点击切换去程/回程 */
 @Composable
 private fun DirectionCard(
@@ -351,13 +408,11 @@ private fun DirectionCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(
+                MarqueeText(
                     text = directionText,
-                    style = MiuixTheme.textStyles.title3,
+                    modifier = Modifier.fillMaxWidth(),
+                    style = MiuixTheme.textStyles.title3.copy(fontWeight = FontWeight.SemiBold),
                     color = MiuixTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 val meta = buildString {
@@ -384,19 +439,24 @@ private fun NearestBusCard(
     stationsAway: Int,
     comfort: Int?,
     reminderActive: Boolean,
+    onReminderClick: () -> Unit,
 ) {
-    val distText = if (distance >= 1000) String.format("%.1fkm", distance / 1000.0) else "${distance}m"
-    val comfortText = when (comfort) {
-        0 -> "🟢舒适"
-        1 -> "🟡正常"
-        2 -> "🔴拥挤"
-        else -> ""
+    val dark = isSystemInDarkTheme()
+    val mainColor = if (dark) Color(0xFFA5D6A7) else Color(0xFF2E7D32)
+    val comfortColor = when (comfort) {
+        0 -> if (dark) Color(0xFF81C784) else Color(0xFF2E7D32)
+        1 -> if (dark) Color(0xFFFFCA28) else Color(0xFFF9A825)
+        2 -> if (dark) Color(0xFFEF5350) else Color(0xFFD32F2F)
+        else -> null
     }
+    val distText = if (distance >= 1000) String.format("%.1fkm", distance / 1000.0) else "${distance}m"
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp),
-        colors = CardDefaults.defaultColors(color = Color(0xFFDFFAE4)),
+        colors = CardDefaults.defaultColors(
+            color = if (dark) Color(0xFF1D3527) else Color(0xFFDFFAE4)
+        ),
     ) {
         Row(
             modifier = Modifier
@@ -404,10 +464,10 @@ private fun NearestBusCard(
                 .padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Symbol(
-                symbol = MiuixIcons.Symbol.Car,
+            Image(
+                painter = painterResource(R.drawable.ic_bus),
                 contentDescription = null,
-                tint = Color(0xFF4CAF50).copy(alpha = 0.7f),
+                colorFilter = ColorFilter.tint(Color(0xFF4CAF50).copy(alpha = 0.7f)),
                 modifier = Modifier.size(32.dp),
             )
             Spacer(modifier = Modifier.size(12.dp))
@@ -417,22 +477,60 @@ private fun NearestBusCard(
                     style = MiuixTheme.textStyles.footnote1,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )
-                Text(
-                    text = buildString {
-                        append("$distText · 距 $stationsAway 站")
-                        if (comfortText.isNotEmpty()) append("　$comfortText")
-                    },
-                    style = MiuixTheme.textStyles.title3,
-                    color = Color(0xFF2E7D32),
-                    fontWeight = FontWeight.SemiBold,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "$distText · 距 $stationsAway 站",
+                        style = MiuixTheme.textStyles.title3,
+                        color = mainColor,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (comfortColor != null) {
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text(
+                            text = when (comfort) {
+                                0 -> "舒适"
+                                1 -> "正常"
+                                else -> "拥挤"
+                            },
+                            style = MiuixTheme.textStyles.footnote2,
+                            color = comfortColor,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
                 if (reminderActive) {
                     Text(
-                        text = "🔔 到站提醒已开启",
+                        text = "到站提醒已开启",
                         style = MiuixTheme.textStyles.footnote1,
-                        color = Color(0xFF2E7D32).copy(alpha = 0.7f),
+                        color = mainColor.copy(alpha = 0.7f),
                     )
                 }
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(
+                        if (reminderActive) Color(0xFF4CAF50)
+                        else mainColor.copy(alpha = if (dark) 0.25f else 0.14f)
+                    )
+                    .clickable(onClick = onReminderClick)
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Symbol(
+                    symbol = MiuixIcons.Symbol.Alarm,
+                    contentDescription = "到站提醒",
+                    tint = if (reminderActive) Color.White else mainColor,
+                    modifier = Modifier.size(15.dp),
+                )
+                Spacer(modifier = Modifier.size(4.dp))
+                Text(
+                    text = "提醒",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = if (reminderActive) Color.White else mainColor,
+                    fontWeight = FontWeight.Medium,
+                )
             }
         }
     }
@@ -482,7 +580,7 @@ private fun StationRow(
                     .padding(horizontal = 10.dp, vertical = 5.dp),
             ) {
                 Text(
-                    text = "🚍 ${bus.carNo}",
+                    text = bus.carNo,
                     style = MiuixTheme.textStyles.footnote1,
                     color = MiuixTheme.colorScheme.primary,
                     fontWeight = FontWeight.Medium,
@@ -538,7 +636,7 @@ private fun TimetableDialog(
 ) {
     OverlayDialog(
         show = visible,
-        title = if (directionText.isNotEmpty()) "🕐 时刻表 · $directionText" else "🕐 时刻表",
+        title = if (directionText.isNotEmpty()) "时刻表 · $directionText" else "时刻表",
         onDismissRequest = onDismiss,
     ) {
         if (loading) {
@@ -633,27 +731,88 @@ private fun TimetableDialog(
     }
 }
 
-// ==================== 提醒阈值弹窗 ====================
+// ==================== 提醒设置弹窗（目标站 + 模式 + 提前几站） ====================
 
 @Composable
-private fun ThresholdDialog(visible: Boolean, threshold: Int, onPick: (Int) -> Unit) {
+private fun ReminderConfigDialog(
+    visible: Boolean,
+    threshold: Int,
+    mode: Int,
+    targetStationName: String,
+    onConfirm: (mode: Int, threshold: Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
     var picked by remember { mutableStateOf(threshold) }
-    LaunchedEffect(visible) { if (visible) picked = threshold }
+    var pickedMode by remember { mutableStateOf(mode) }
+    LaunchedEffect(visible) {
+        if (visible) {
+            picked = threshold
+            pickedMode = mode
+        }
+    }
     OverlayDialog(
         show = visible,
-        title = "到站提醒阈值",
-        onDismissRequest = { onPick(threshold) },
+        title = "到站提醒设置",
+        onDismissRequest = onDismiss,
     ) {
         Column(modifier = Modifier.padding(horizontal = 4.dp)) {
+            // 目标站点（点站点弹出时已确定，铃铛长按打开用当前目标站）
+            if (targetStationName.isNotEmpty()) {
+                Text(
+                    text = "提醒目标：$targetStationName",
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onSurfaceSecondary,
+                    modifier = Modifier.padding(bottom = 4.dp),
+                )
+            }
+            // 模式
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                listOf(
+                    Triple(0, "等车", "车快到所选站点时提醒"),
+                    Triple(1, "车上", "到目的站前提醒准备下车"),
+                ).forEach { (m, label, desc) ->
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (pickedMode == m) MiuixTheme.colorScheme.primary.copy(alpha = 0.15f)
+                                else MiuixTheme.colorScheme.primary.copy(alpha = 0.05f)
+                            )
+                            .clickable { pickedMode = m }
+                            .padding(vertical = 10.dp, horizontal = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MiuixTheme.textStyles.body2,
+                            color = if (pickedMode == m) MiuixTheme.colorScheme.primary
+                            else MiuixTheme.colorScheme.onSurface,
+                            fontWeight = if (pickedMode == m) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                        Text(
+                            text = desc,
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.onSurfaceSecondary,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+            // 提前几站
             Text(
-                text = "车辆距所选站点 N 站时提醒",
+                text = "提前几站提醒",
                 style = MiuixTheme.textStyles.body2,
                 color = MiuixTheme.colorScheme.onSurfaceSecondary,
+                modifier = Modifier.padding(top = 16.dp),
             )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 16.dp),
+                    .padding(top = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 listOf(1, 2, 3).forEach { n ->
@@ -681,12 +840,74 @@ private fun ThresholdDialog(visible: Boolean, threshold: Int, onPick: (Int) -> U
             }
             TextButton(
                 text = "确定",
-                onClick = { onPick(picked) },
+                onClick = { onConfirm(pickedMode, picked) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 12.dp),
                 colors = ButtonDefaults.textButtonColorsPrimary(),
             )
         }
+    }
+}
+
+/**
+ * 超长文本跑马灯：放得下就静态显示，放不下就匀速横向滚动展示完整内容，循环往复。
+ * 用于方向卡"从哪到哪"（首末站名较长时不再省略号截断）。
+ */
+@Composable
+private fun MarqueeText(
+    text: String,
+    modifier: Modifier = Modifier,
+    style: TextStyle,
+    color: Color,
+) {
+    var containerWidth by remember { mutableIntStateOf(0) }
+    var textWidth by remember { mutableIntStateOf(0) }
+    val offset = remember { Animatable(0f) }
+    val density = LocalDensity.current.density
+    val needMarquee = containerWidth > 0 && textWidth > containerWidth
+
+    LaunchedEffect(text, needMarquee, containerWidth) {
+        if (!needMarquee) {
+            offset.snapTo(0f)
+            return@LaunchedEffect
+        }
+        while (true) {
+            offset.snapTo(0f)
+            delay(1200) // 停顿片刻再开始滚动
+            val distance = (textWidth - containerWidth).toFloat()
+            val speed = 40f * density // 40dp/s
+            val duration = ((distance / speed) * 1000f).toInt().coerceIn(1500, 15000)
+            try {
+                offset.animateTo(
+                    targetValue = -distance,
+                    animationSpec = tween(durationMillis = duration, easing = LinearEasing),
+                )
+            } catch (_: Exception) {
+            }
+            delay(900) // 滚完停顿，再回到开头
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .clip(RectangleShape) // 裁掉超出窗口的部分
+            .onSizeChanged { containerWidth = it.width },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(
+            text = text,
+            modifier = Modifier
+                // 放开宽度约束按单行自然宽度测量，onSizeChanged 才能拿到真实文本宽度
+                .layout { measurable, constraints ->
+                    val p = measurable.measure(constraints.copy(maxWidth = Constraints.Infinity))
+                    layout(p.width, p.height) { p.place(0, 0) }
+                }
+                .onSizeChanged { textWidth = it.width }
+                .graphicsLayer { translationX = offset.value },
+            style = style,
+            color = color,
+            maxLines = 1,
+        )
     }
 }

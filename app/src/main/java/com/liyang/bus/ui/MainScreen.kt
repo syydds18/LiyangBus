@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
@@ -43,11 +44,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.liyang.bus.FavLine
 import com.liyang.bus.FavoritesManager
+import com.liyang.bus.R
 import com.liyang.bus.api.BusApi
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.blur.Backdrop
@@ -66,13 +69,11 @@ import top.yukonga.miuix.kmp.glass.GlassNavigationBar
 import top.yukonga.miuix.kmp.glass.GlassNavigationItem
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.ArrowDown
-import top.yukonga.miuix.kmp.icon.symbol.Car
 import top.yukonga.miuix.kmp.icon.symbol.HomeScreen
 import top.yukonga.miuix.kmp.icon.symbol.Location
 import top.yukonga.miuix.kmp.icon.symbol.Notifications
 import top.yukonga.miuix.kmp.icon.symbol.Search
 import top.yukonga.miuix.kmp.icon.symbol.Settings
-import top.yukonga.miuix.kmp.icon.symbol.Starred
 import top.yukonga.miuix.kmp.icon.symbol.SwapSmallWindows
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.symbol.Symbol
@@ -115,6 +116,9 @@ data class MainUiState(
     val favorites: List<FavLine> = emptyList(),
     val nextBus: MainNextBus = MainNextBus(),
     val lineCount: Int = -1,
+    // 到站提醒已开启（在详情页设置，首页展示预览卡片）
+    val reminderActive: Boolean = false,
+    val reminderDetail: String = "",
 )
 
 private val StatusGreen = Color(0xFF4CAF50)
@@ -222,8 +226,10 @@ fun MainScreen(
             }
         }
     }
-    // 顶栏右上角：公告铃铛（有未读时红点）——外层 Box 内、Scaffold 之上
-    BellOverlay(noticeUnread = noticeUnread, onClick = onBellClick)
+    // 顶栏右上角：公告铃铛（有未读时红点）——仅首页显示，设置 tab 隐藏
+    if (currentPage == 0) {
+        BellOverlay(noticeUnread = noticeUnread, onClick = onBellClick)
+    }
 }
 }
 
@@ -333,6 +339,13 @@ private fun HomeTab(
                 state = state,
                 onNextBusClick = { state.favorites.firstOrNull()?.let(onFavoriteClick) },
             )
+        }
+
+        // ①.5 到站提醒预览（详情页开启提醒后显示，无 emoji）
+        if (state.reminderActive) {
+            item(key = "reminder-preview") {
+                ReminderPreviewCard(detail = state.reminderDetail)
+            }
         }
 
         // ② 功能入口（MUIX 列表行；搜索从这里进入二级页）
@@ -466,11 +479,11 @@ private fun NextBusCard(
                     .padding(start = 24.dp, top = 24.dp),
                 contentAlignment = Alignment.BottomEnd,
             ) {
-                Symbol(
-                    symbol = MiuixIcons.Symbol.Car,
+                Image(
+                    painter = painterResource(R.drawable.ic_bus),
                     contentDescription = null,
                     modifier = Modifier.size(120.dp),
-                    tint = accent.copy(alpha = 0.30f),
+                    colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(accent.copy(alpha = 0.30f)),
                 )
             }
             Column(
@@ -497,7 +510,8 @@ private fun NextBusCard(
                     style = MiuixTheme.textStyles.body2,
                     color = accent,
                     fontWeight = FontWeight.Medium,
-                    maxLines = 1,
+                    // 站名可能很长（如"距 省中医院溧阳分院 约 0 站"），单行放不下 → 允许换行，完整显示
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp),
                 )
@@ -544,6 +558,47 @@ private fun StatCard(
 }
 
 // ==================== 列表行 ====================
+
+/** 到站提醒预览卡片（详情页开启提醒后在首页显示，纯文字无 emoji） */
+@Composable
+private fun ReminderPreviewCard(detail: String) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            // 下方补 12dp：原来只给水平 padding，卡片紧贴下面入口卡，上下间距不一致
+            .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Symbol(
+                symbol = MiuixIcons.Symbol.Notifications,
+                contentDescription = null,
+                tint = TextPrimaryColor,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.size(12.dp))
+            Column {
+                Text(
+                    text = "到站提醒",
+                    style = MiuixTheme.textStyles.title3,
+                    color = TextPrimaryColor,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (detail.isNotEmpty()) {
+                    Text(
+                        text = detail,
+                        style = MiuixTheme.textStyles.body2,
+                        color = TextPrimaryColor.copy(alpha = 0.6f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun EntryIcon(symbol: VariableSymbol) {
@@ -608,17 +663,19 @@ private fun FavoriteLineRow(
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Symbol(
-                symbol = MiuixIcons.Symbol.Car,
+            Image(
+                painter = painterResource(R.drawable.ic_bus),
                 contentDescription = null,
-                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(
+                    MiuixTheme.colorScheme.onSurfaceVariantSummary
+                ),
                 modifier = Modifier.size(20.dp),
             )
             Spacer(modifier = Modifier.size(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = fav.lineName,
-                    style = MiuixTheme.textStyles.body2,
+                    style = MiuixTheme.textStyles.body1,
                     color = MiuixTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.Medium,
                 )
@@ -664,7 +721,7 @@ private fun StationCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = site.siteName,
-                        style = MiuixTheme.textStyles.body2,
+                        style = MiuixTheme.textStyles.body1,
                         color = MiuixTheme.colorScheme.onSurface,
                         fontWeight = FontWeight.Medium,
                     )
@@ -696,7 +753,8 @@ private fun StationCard(
                     )
                 } else {
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        // 展开的线路号居中显示
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {

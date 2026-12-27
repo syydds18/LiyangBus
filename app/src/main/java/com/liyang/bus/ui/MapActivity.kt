@@ -8,6 +8,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -27,14 +28,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import com.liyang.bus.R
 import com.liyang.bus.api.BusApi
 import com.liyang.bus.api.MapTileProxy
 import com.liyang.bus.util.AppLogger
@@ -378,10 +382,10 @@ class MapActivity : AppCompatActivity() {
                         )
                         if (bus != null) {
                             Spacer(modifier = Modifier.width(8.dp))
-                            Symbol(
-                                symbol = MiuixIcons.Symbol.Car,
+                            Image(
+                                painter = painterResource(R.drawable.ic_bus),
                                 contentDescription = null,
-                                tint = MiuixTheme.colorScheme.primary,
+                                colorFilter = ColorFilter.tint(MiuixTheme.colorScheme.primary),
                                 modifier = Modifier.size(14.dp),
                             )
                             Text(
@@ -457,7 +461,7 @@ class MapActivity : AppCompatActivity() {
 </head>
 <body>
     <div id="map"></div>
-    <div id="loadingOverlay">🗺️ 地图加载中...</div>
+    <div id="loadingOverlay">地图加载中...</div>
     <script>
         var map = null, stationMarkers = [], busMarkers = [], stationLine = null, mapReady = false;
         try {
@@ -488,7 +492,7 @@ class MapActivity : AppCompatActivity() {
             try { AndroidBridge.onMapReady(); } catch(e) {}
         } catch(e) {
             console.error('Map init failed:', e);
-            document.getElementById('loadingOverlay').innerHTML = '❌ 地图加载失败: ' + e.message;
+            document.getElementById('loadingOverlay').innerHTML = '地图加载失败: ' + e.message;
         }
 
         function updateMapFromBase64(b64) {
@@ -500,7 +504,7 @@ class MapActivity : AppCompatActivity() {
                 renderMapData(JSON.parse(jsonStr));
             } catch(e) {
                 console.error('updateMapFromBase64 error:', e);
-                document.getElementById('loadingOverlay').innerHTML = '❌ 数据解析失败: ' + e.message;
+                document.getElementById('loadingOverlay').innerHTML = '数据解析失败: ' + e.message;
             }
         }
 
@@ -516,7 +520,7 @@ class MapActivity : AppCompatActivity() {
             var buses = data.buses || [];
             if (stations.length === 0) {
                 document.getElementById('loadingOverlay').className = '';
-                document.getElementById('loadingOverlay').innerHTML = '📍 暂无站点数据';
+                document.getElementById('loadingOverlay').innerHTML = '暂无站点数据';
                 return;
             }
 
@@ -548,7 +552,7 @@ class MapActivity : AppCompatActivity() {
                 var marker = L.marker([b.lat, b.lon], {
                     icon: L.divIcon({
                         className: '',
-                        html: '<div class="bus-icon" style="background:' + color + '">🚌</div>',
+                        html: '<div class="bus-icon" style="background:' + color + '"><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="#fff"><path d="M4 16c0 .89.39 1.67 1 2.22V20c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h8v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1.78c.61-.55 1-1.33 1-2.22V6c0-3.5-3.58-4-8-4s-8 .5-8 4v10zm3.5 1c-.83 0-1.5-.67-1.5-1.5S6.67 14 7.5 14s1.5.67 1.5 1.5S8.33 17 7.5 17zm9 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zM18 11H6V6h12v5z"/></svg></div>',
                         iconSize: [32, 32], iconAnchor: [16, 16]
                     }), zIndexOffset: 1000
                 }).addTo(map);

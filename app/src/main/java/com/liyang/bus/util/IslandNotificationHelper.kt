@@ -13,9 +13,10 @@ import android.content.Intent
  * 原理：
  * 1. 通知标记 promoted ongoing（android.requestPromotedOngoing + setOngoing +
  *    普通权限 POST_PROMOTED_NOTIFICATIONS）→ SystemUI 焦点通知鉴权直接通过，免云端白名单。
- * 2. promoted 路径下系统用 recoverBuilder().createBigContentView() 生成岛视图：
- *    smallIcon=胶囊图标、title=线路名、BigTextStyle=剩余站距。要求无自定义视图、
- *    非 groupSummary、非 colorized、有标题、channel importance>1。
+ * 2. 推广路径下系统用 recoverBuilder().createBigContentView() 生成岛视图：
+ *    smallIcon=公交车图标，title=线路号（左），contentText=目标站名（右），
+ *    BigTextStyle=剩余站距。要求：无自定义 view、非 groupSummary、
+ *    无 colorized、有 title、渠道 importance>1。
  * 3. ongoing 通知不可滑动删除：点岛本体（contentIntent）→ IslandDismissReceiver 收起，
  *    或按设置页档位 10s/30s 自动收起。
  *
@@ -61,6 +62,7 @@ object IslandNotificationHelper {
      * @param stationName 目标站点名（用户所选站），空则只显示线路
      * @param stationInfo 站距描述，如 "还剩 2 站（约 0.8km）"
      * @param vibrateLong 是否长震动（设置页开关）
+     * @param ride        车上模式：文案切换为"即将到达 X，请准备下车"
      */
     fun show(
         context: Context,
@@ -68,6 +70,7 @@ object IslandNotificationHelper {
         stationName: String = "",
         stationInfo: String,
         vibrateLong: Boolean = false,
+        ride: Boolean = false,
     ) {
         if (!isSupported(context)) {
             AppLogger.log("Island", "本机型不支持超级岛/实时活动通知，跳过")
@@ -85,16 +88,24 @@ object IslandNotificationHelper {
                 }
             )
 
-            // 岛内容：线路号 + 站点名 + 剩余站距，尽量详细
-            val title = if (stationName.isNotEmpty()) "$lineName · $stationName"
-            else "${lineName.ifEmpty { "公交" }} · 即将到站"
-            val bigBody = if (stationName.isNotEmpty()) "当前目标站 $stationName，$stationInfo"
-            else stationInfo
+            // 岛收缩态布局（用户要求）：左 = 公交车图标(smallIcon) + 线路号(title)，右 = 站点名(contentText)
+            val title = lineName.ifEmpty { "公交" }
+            val bigBody = when {
+                stationName.isEmpty() -> stationInfo
+                ride -> "即将到达 $stationName，$stationInfo，请准备下车"
+                else -> "当前目标站 $stationName，$stationInfo"
+            }
+            val contentText = when {
+                stationName.isEmpty() -> stationInfo
+                ride -> "即将到达 $stationName"
+                else -> stationName
+            }
+            val summaryText = if (ride) "公交下车提醒" else "公交到站提醒"
 
             val builder = Notification.Builder(context, CHANNEL_ID)
                 .setSmallIcon(com.liyang.bus.R.drawable.ic_island_bus)
                 .setContentTitle(title)
-                .setContentText("即将到站 · $stationInfo")
+                .setContentText(contentText)
                 .setOngoing(true)
                 .setAutoCancel(false)
                 .setGroup("island_bus")
@@ -102,7 +113,7 @@ object IslandNotificationHelper {
                 .setStyle(
                     Notification.BigTextStyle()
                         .setBigContentTitle(title)
-                        .setSummaryText("公交到站提醒")
+                        .setSummaryText(summaryText)
                         .bigText(bigBody)
                 )
 

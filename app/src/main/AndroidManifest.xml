@@ -26,6 +26,18 @@
     <!-- 震动权限 -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
+    <!-- 保活机制：前台服务（specialUse）+ 开机完成恢复 + 唤醒锁 + 电池优化豁免 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <!-- 内部重启保护：仅本应用签名可触发的保活广播 -->
+    <permission
+        android:name="com.liyang.bus.permission.INTERNAL_RESTART"
+        android:protectionLevel="signature" />
+
     <application
         android:name=".BusApp"
         android:allowBackup="false"
@@ -48,6 +60,7 @@
 
         <activity
             android:name=".ui.LineDetailActivity"
+            android:exported="true"
             android:parentActivityName=".ui.MainActivity"
             android:screenOrientation="portrait" />
 
@@ -79,6 +92,39 @@
         <service
             android:name=".service.FloatingWindowService"
             android:exported="false" />
+
+        <!-- 保活前台服务（specialUse）：到站提醒/超级岛在锁屏期间存活 -->
+        <service
+            android:name=".KeepaliveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="background bus arrival monitoring" />
+        </service>
+
+        <!-- 开机自启：按开关状态恢复保活（含小米 QUICKBOOT_POWERON） -->
+        <receiver
+            android:name=".KeepaliveBootReceiver"
+            android:exported="true"
+            android:permission="com.liyang.bus.permission.INTERNAL_RESTART">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 电源变化/应用更新：系统广播窗口内按开关状态拉起保活（防 ROM 杀后台） -->
+        <receiver
+            android:name=".KeepalivePowerReceiver"
+            android:exported="true"
+            android:permission="com.liyang.bus.permission.INTERNAL_RESTART">
+            <intent-filter>
+                <action android:name="android.intent.action.ACTION_POWER_CONNECTED" />
+                <action android:name="android.intent.action.ACTION_POWER_DISCONNECTED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!-- 超级岛点击收起 -->
         <receiver

@@ -1,5 +1,6 @@
 package com.liyang.bus.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -23,12 +24,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import com.liyang.bus.R
 import com.liyang.bus.api.BusApi
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
@@ -100,9 +105,10 @@ fun SearchScreen(
                             text = "没有找到相关线路或站点",
                             style = MiuixTheme.textStyles.body2,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            textAlign = TextAlign.Center,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 32.dp),
+                                .padding(horizontal = 20.dp, vertical = 32.dp),
                         )
                     }
                 } else {
@@ -196,12 +202,6 @@ private fun StationGroupCard(
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "📍",
-                    style = MiuixTheme.textStyles.footnote1,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.size(10.dp))
-                Text(
                     text = group.stationName,
                     style = MiuixTheme.textStyles.body2,
                     color = MiuixTheme.colorScheme.onSurface,
@@ -246,10 +246,10 @@ private fun LineSearchCard(
     ) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Symbol(
-                    symbol = MiuixIcons.Symbol.Car,
+                Image(
+                    painter = painterResource(R.drawable.ic_bus),
                     contentDescription = null,
-                    tint = MiuixTheme.colorScheme.primary,
+                    colorFilter = ColorFilter.tint(MiuixTheme.colorScheme.primary),
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(modifier = Modifier.size(10.dp))

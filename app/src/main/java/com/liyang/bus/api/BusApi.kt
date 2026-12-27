@@ -514,10 +514,14 @@ object BusApi {
             ?: json.optJSONArray("linePipePlansToday")
             ?: return emptyList()
         val list = mutableListOf<BusTimeEntry>()
+        val seen = HashSet<String>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             val t = o.optString("planArriveTime", "")
-            if (t.isNotBlank()) list.add(BusTimeEntry(siteId = "", siteName = "", busTime = t))
+            if (t.isBlank()) continue
+            // 服务端会把每个班次重复返回两次（前后两大块，id 相同），按 id 去重只留第一块
+            val key = o.optString("id", "").ifBlank { "t:$t" }
+            if (seen.add(key)) list.add(BusTimeEntry(siteId = "", siteName = "", busTime = t))
         }
         return list
     }

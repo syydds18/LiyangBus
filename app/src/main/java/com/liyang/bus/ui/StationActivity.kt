@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -30,13 +31,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import com.liyang.bus.R
 import com.liyang.bus.FavoritesManager
 import com.liyang.bus.api.BusApi
 import com.liyang.bus.util.AppLogger
@@ -48,7 +52,7 @@ import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Car
-import top.yukonga.miuix.kmp.icon.symbol.Starred
+import top.yukonga.miuix.kmp.icon.symbol.Unstar
 import top.yukonga.miuix.kmp.symbol.Symbol
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -203,10 +207,10 @@ private fun StationLineCard(
     ) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Symbol(
-                    symbol = MiuixIcons.Symbol.Car,
+                Image(
+                    painter = painterResource(R.drawable.ic_bus),
                     contentDescription = null,
-                    tint = MiuixTheme.colorScheme.primary,
+                    colorFilter = ColorFilter.tint(MiuixTheme.colorScheme.primary),
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(modifier = Modifier.size(10.dp))
@@ -220,10 +224,11 @@ private fun StationLineCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (line.isFav) {
+                    // 收藏=实心星, 中性色(不用颜色区分状态)
                     Symbol(
-                        symbol = MiuixIcons.Symbol.Starred,
+                        symbol = MiuixIcons.Symbol.Unstar,
                         contentDescription = "已收藏",
-                        tint = MiuixTheme.colorScheme.primary,
+                        tint = MiuixTheme.colorScheme.onSurface,
                         modifier = Modifier.size(16.dp),
                     )
                 }

@@ -3,7 +3,9 @@ package com.liyang.bus.service
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
 import android.os.VibrationEffect
@@ -89,6 +91,8 @@ class FloatingWindowService : Service() {
                 removeFloatingWindow()
                 stopSelf()
             }
+
+            applyWindowTheme()
         }
 
         val params = WindowManager.LayoutParams(
@@ -112,6 +116,45 @@ class FloatingWindowService : Service() {
             stopSelf()
         }
     }
+
+    private fun applyWindowTheme() {
+        val v = floatingView ?: return
+        // 悬浮窗是独立 WindowManager 窗口，不一定继承 App 的 -night 资源，
+        // 这里按系统夜间模式显式套色（浅色=白底橙字，深色=深底浅橙字）
+        val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val p = if (night) {
+            WindowPalette(0xFF2A2A2A.toInt(), 0xFF404040.toInt(), 0xFFFF8533.toInt(),
+                0xFFE8E8E8.toInt(), 0xFFFF8533.toInt(), 0xFF999999.toInt(),
+                0xFFAAAAAA.toInt(), 0xFFFF8533.toInt(), 0xFF1A1A1A.toInt())
+        } else {
+            WindowPalette(0xFFFFFFFF.toInt(), 0xFFE0E0E0.toInt(), 0xFFFF6900.toInt(),
+                0xFF1A1A1A.toInt(), 0xFFFF6900.toInt(), 0xFF999999.toInt(),
+                0xFF666666.toInt(), 0xFFFF6B00.toInt(), 0xFFFFFFFF.toInt())
+        }
+        val density = resources.displayMetrics.density
+        (v as? android.view.ViewGroup)?.getChildAt(0)?.background = GradientDrawable().apply {
+            cornerRadius = 16f * density
+            setColor(p.panelBg)
+            setStroke((1f * density).toInt().coerceAtLeast(1), p.border)
+        }
+        v.findViewById<TextView>(R.id.tvTitle)?.setTextColor(p.title)
+        v.findViewById<TextView>(R.id.tvLineName)?.setTextColor(p.line)
+        v.findViewById<TextView>(R.id.tvMessage)?.setTextColor(p.message)
+        v.findViewById<TextView>(R.id.tvStationInfo)?.setTextColor(p.station)
+        v.findViewById<ImageButton>(R.id.btnClose)?.imageTintList =
+            android.content.res.ColorStateList.valueOf(p.close)
+        v.findViewById<Button>(R.id.btnDismiss)?.apply {
+            backgroundTintList = android.content.res.ColorStateList.valueOf(p.btnBg)
+            setTextColor(p.btnText)
+        }
+    }
+
+    /** 悬浮窗两套色板（light/dark） */
+    private data class WindowPalette(
+        val panelBg: Int, val border: Int, val title: Int, val line: Int,
+        val message: Int, val station: Int, val close: Int, val btnBg: Int, val btnText: Int,
+    )
 
     private fun vibrate() {
         // 震动模式跟随设置页「长震动」开关：长震动=1.2s 单次；否则短震动三连

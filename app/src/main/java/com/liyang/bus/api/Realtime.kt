@@ -104,7 +104,8 @@ class RealtimeSession(
                     surplusDistance = o.optDouble("surplusDistance", 0.0),
                     loadrate = o.optInt("loadrate", 0),
                     personNum = o.optInt("personNum", 0),
-                    vehicleId = o.optString("vehicleId").ifEmpty { o.optString("vehicleCode") }
+                    // vehicleCode 才是完整车牌（如"苏D08121D"），vehicleId 是短编号（"8121D"），优先取 vehicleCode
+                    vehicleId = o.optString("vehicleCode").ifEmpty { o.optString("vehicleId") }
                 )
             )
         }
@@ -231,12 +232,19 @@ class RealtimeSession(
         return if (ds.isEmpty()) 400.0 else ds.average()
     }
 
+    /** 车牌：服务端只给纯短车号（如 8121D / 08121D / 8121）时统一补"苏D"前缀展示（用户多次反馈车牌缺苏D） */
+    private fun normalizePlate(raw: String): String {
+        val t = raw.trim()
+        if (t.isEmpty() || t.startsWith("苏")) return t
+        return if (t.matches(Regex("\\d{4,7}[A-Za-z]?"))) "苏D$t" else t
+    }
+
     fun toBusPositions(): List<BusApi.BusPosition> = positions.map { p ->
         val st = stations.firstOrNull { it.orderNo == p.stationOrder }
             ?: stations.filter { it.orderNo > 0 && it.orderNo <= p.stationOrder }
                 .maxByOrNull { it.orderNo }
         BusApi.BusPosition(
-            carNo = p.vehicleId.ifEmpty { p.buscode },
+            carNo = normalizePlate(p.vehicleId.ifEmpty { p.buscode }),
             siteId = st?.siteId ?: p.stationOrder.toString(),
             siteName = st?.name ?: "",
             stream = upDown,
@@ -246,12 +254,13 @@ class RealtimeSession(
     }
 
     /**
-     * 距目标站最近的进站车。
-     * 1) 优先用 noArraive（服务端按订阅站算好的"未到车辆"，结构未验证，防御式解析）
-     * 2) 回退：从 positions 按行驶方向找后方最接近目标站的车
+     * 朝向目标站的所有来车，由近及远（首页第 1、第 2 班车共用，第二辆不再漏）。
+     * 返回 (距离米, 剩余站数, 车辆当前站序 orderNo，0=未知)。
+     * 1) 优先 noArraive（服务端按订阅站算好的"未到达车辆"，结构未证实，防御性解析）
+     * 2) 兜底：按运行方向从 positions 里找目标站后方的来车
      */
-    fun nearest(siteId: String, upDown: String): BusApi.NearestBus? {
-        val target = siteId.toIntOrNull() ?: return null
+    fun incoming(siteId: String, upDown: String): List<Triple<Int, Int, Int>> {
+        val target = siteId.toIntOrNull() ?: return emptyList()
 
         noArraive?.let { arr ->
             val candidates = mutableListOf<Pair<Int, Double>>() // (surplusStations, surplusMeters)
@@ -269,23 +278,27 @@ class RealtimeSession(
                 }
             }
             if (candidates.isNotEmpty()) {
-                val (gap, meters) = candidates.minByOrNull { it.first }!!
-                return BusApi.NearestBus(
-                    distance = if (meters > 0) meters.toInt() else (gap * avgSpacing()).toInt(),
-                    stationsAway = gap
-                )
+                return candidates.sortedBy { it.first }.map { (gap, meters) ->
+                    Triple(if (meters > 0) meters.toInt() else (gap * avgSpacing()).toInt(), gap, 0)
+                }
             }
         }
 
-        // 回退：按行驶方向从后方找
-        val gaps = positions.mapNotNull { p ->
-            when (upDown) {
+        // 兜底：按运行方向从后方找
+        return positions.mapNotNull { p ->
+            val gap = when (upDown) {
                 "0" -> if (p.stationOrder in 1 until target) target - p.stationOrder else null
                 else -> if (p.stationOrder > target) p.stationOrder - target else null
-            }
-        }.minOrNull() ?: return null
-        return BusApi.NearestBus((gaps * avgSpacing()).toInt(), gaps)
+            } ?: return@mapNotNull null
+            gap to p
+        }.sortedBy { it.first }.map { (gap, p) ->
+            Triple(if (p.surplusDistance > 0) p.surplusDistance.toInt() else (gap * avgSpacing()).toInt(), gap, p.stationOrder)
+        }
     }
+
+    /** 距目标站最近的一班来车 */
+    fun nearest(siteId: String, upDown: String): BusApi.NearestBus? =
+        incoming(siteId, upDown).firstOrNull()?.let { (d, gap, _) -> BusApi.NearestBus(d, gap) }
 
     private fun firstInt(o: JSONObject, vararg ks: String): Int {
         for (k in ks) { val v = o.optInt(k, -1); if (v > 0) return v }

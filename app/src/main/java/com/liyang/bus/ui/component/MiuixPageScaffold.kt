@@ -68,8 +68,9 @@ fun MiuixPageScaffold(
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = statusBarTop + 2.dp)
-                .padding(end = 8.dp),
+                // 实测：+2dp 时图标 ink 中心比大标题高约 13px（≈5dp），+7dp 后两者同高
+                .padding(top = statusBarTop + 7.dp)
+                .padding(end = 16.dp),
         ) {
             topActions()
         }

@@ -24,5 +24,7 @@ class BusApp : Application() {
         BusApi.init(this)
         FavoritesManager.init(this)
         NotificationHelper.init(this)
+        // 保活自检：开关开着但进程被杀后重启 → 恢复保活服务
+        KeepaliveService.sync(this)
     }
 }

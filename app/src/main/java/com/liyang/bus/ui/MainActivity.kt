@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -163,10 +164,27 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         // 从详情页（收藏操作）/ 搜索等返回时刷新收藏，避免"需要重启 APP 才出现"
         uiState.value = uiState.value.copy(favorites = FavoritesManager.getFavorites())
+        refreshReminderState()
         if (locationResolved) {
             loadNearby()
             loadNextBus()
         }
+    }
+
+    /** 读取详情页的到站提醒状态（首页预览卡片用） */
+    private fun refreshReminderState() {
+        val p = getSharedPreferences(NotificationHelper.PREFS_REMINDER, MODE_PRIVATE)
+        val active = p.getBoolean(NotificationHelper.KEY_ENABLED, false)
+        val line = p.getString(NotificationHelper.KEY_LINE_NAME, "").orEmpty()
+        val site = p.getString(NotificationHelper.KEY_SITE_NAME, "").orEmpty()
+        val detail = when {
+            line.isNotEmpty() && site.isNotEmpty() -> "$line · $site"
+            else -> line.ifEmpty { site }
+        }
+        uiState.value = uiState.value.copy(
+            reminderActive = active,
+            reminderDetail = if (active) detail.ifEmpty { "到站提醒已开启" } else ""
+        )
     }
 
     // ==================== 定位 ====================
@@ -268,15 +286,30 @@ class MainActivity : AppCompatActivity() {
                     return@launch
                 }
                 val nb = BusApi.getNearestBus(fav.lineId, nearest.siteId, stream)
-                val text = if (nb != null) {
-                    "距 ${nearest.siteName} 约 ${nb.stationsAway} 站"
-                } else {
-                    "当前无车运营"
+                val text: String
+                val ok: Boolean
+                when {
+                    nb != null -> {
+                        // 站数 + 距离（米→m/km）；distance<=0 表示车正在该站，不追加距离
+                        val d = if (nb.distance > 0) " · ${fmtKm(nb.distance)}" else ""
+                        text = "距 ${nearest.siteName} 约 ${nb.stationsAway} 站$d"
+                        ok = true
+                    }
+                    else -> {
+                        // 区分"整线无车"与"本方向暂无来车"：两个方向的实时位置都空才算无车运营
+                        val otherStream = if (stream == "1") "0" else "1"
+                        val anyBusOnLine = runCatching {
+                            Realtime.session(fav.lineId, stream).positions.isNotEmpty() ||
+                                Realtime.session(fav.lineId, otherStream).positions.isNotEmpty()
+                        }.getOrDefault(false)
+                        text = if (anyBusOnLine) "本方向暂无来车" else "当前无车运营"
+                        ok = false
+                    }
                 }
                 val second = secondBusInfo(fav.lineId, stream, nearest.siteId)
                 val dep = nextDeparture(fav.lineId, stream)
                 uiState.value = uiState.value.copy(
-                    nextBus = MainNextBus(true, fav.lineName, text, ok = nb != null,
+                    nextBus = MainNextBus(true, fav.lineName, text, ok = ok,
                         secondBus = second, nextDepTitle = depTitle, nextDep = dep)
                 )
             } catch (e: Exception) {
@@ -289,29 +322,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** 米 → "800m" / "3.2km" */
+    private fun fmtKm(m: Int): String =
+        if (m < 1000) "${m}m" else String.format("%.1fkm", m / 1000.0)
+
     /**
      * 第二辆车：同方向、用户站后方由近及远排第二的那辆。
      * 返回 "在XX站 · 3.2km"（当前所在站 + 距用户站距离）或 "暂无后车"。
      */
     private suspend fun secondBusInfo(lineId: String, stream: String, siteId: String): String {
         val s = try { Realtime.session(lineId, stream) } catch (e: Exception) { return "—" }
-        val target = siteId.toIntOrNull() ?: return "—"
-        // surplusDistance 是相对"订阅站"算的：只有订阅切到过用户站且新帧到达才可信
-        val fresh = (s.subChangedMs == 0L && s.stationSeq == siteId) ||
-            (s.subChangedMs > 0L && s.lastFrameMs >= s.subChangedMs)
-        val sorted = s.positions.mapNotNull { p ->
-            when (stream) {
-                "0" -> if (p.stationOrder in 1 until target) (target - p.stationOrder) to p else null
-                else -> if (p.stationOrder > target) (p.stationOrder - target) to p else null
-            }
-        }.sortedBy { it.first }
-        val pair = sorted.getOrNull(1) ?: return "暂无后车"
-        val (gap, second) = pair
-        val stName = s.stations.firstOrNull { it.orderNo == second.stationOrder }?.name
-            ?: s.stations.filter { it.orderNo > 0 && it.orderNo <= second.stationOrder }.maxByOrNull { it.orderNo }?.name
-        val meters = if (fresh && second.surplusDistance > 0) second.surplusDistance else gap * s.avgSpacing()
+        if (!s.hasData()) return "暂无后车"
+        // 第二辆 = 来车列表（由近及远）的第 2 辆，与详情页"距X站"同源，修复色块长期"暂无后车"
+        val (meters, _, orderNo) = s.incoming(siteId, stream).getOrNull(1) ?: return "暂无后车"
+        val stName = s.stations.firstOrNull { it.orderNo == orderNo }?.name
+            ?: s.stations.filter { it.orderNo > 0 && it.orderNo <= orderNo }.maxByOrNull { it.orderNo }?.name
         if (stName == null && meters <= 0) return "暂无后车"
-        val dist = if (meters >= 1000) "%.1fkm".format(meters / 1000.0) else "${meters.toInt()}m"
+        val dist = if (meters >= 1000) "%.1fkm".format(meters / 1000.0) else "${meters}m"
         return if (stName != null) "在$stName · $dist" else dist
     }
 
@@ -394,7 +421,7 @@ class MainActivity : AppCompatActivity() {
 
     // ==================== 设置页（到站提醒通知渠道） ====================
 
-    /** 从 ly_bus_prefs 装载设置状态（开关 + 岛收起档位 + 提醒提前量） */
+    /** 从 ly_bus_prefs 装载设置状态（开关 + 岛收起档位） */
     private fun loadSettingsState() {
         val p = prefs()
         val islandSupported = IslandNotificationHelper.isSupported(this)
@@ -406,8 +433,7 @@ class MainActivity : AppCompatActivity() {
             notifyFloat = p.getBoolean(NotificationHelper.KEY_FLOAT, true),
             notifyToast = p.getBoolean(NotificationHelper.KEY_TOAST, true),
             vibrateLong = p.getBoolean(NotificationHelper.KEY_VIBRATE_LONG, false),
-            reminderThreshold = getSharedPreferences("reminder_prefs", MODE_PRIVATE)
-                .getInt("threshold", 1),
+            keepalive = com.liyang.bus.KeepaliveHelper.isEnabled(this),
         )
     }
 
@@ -458,10 +484,25 @@ class MainActivity : AppCompatActivity() {
             prefs().edit().putBoolean(NotificationHelper.KEY_VIBRATE_LONG, on).apply()
             settingsState.value = settingsState.value.copy(vibrateLong = on)
         },
-        onThresholdPick = { n ->
-            getSharedPreferences("reminder_prefs", MODE_PRIVATE)
-                .edit().putInt("threshold", n).apply()
-            settingsState.value = settingsState.value.copy(reminderThreshold = n)
+        onKeepaliveToggle = { on ->
+            com.liyang.bus.KeepaliveHelper.setEnabled(this, on)
+            settingsState.value = settingsState.value.copy(keepalive = on)
+        },
+        onBatteryOptimizationClick = {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                runCatching {
+                    startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                }.onFailure {
+                    runCatching {
+                        startActivity(
+                            Intent(
+                                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                android.net.Uri.parse("package:$packageName")
+                            )
+                        )
+                    }
+                }
+            }
         },
     )
 

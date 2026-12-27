@@ -13,20 +13,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
-import com.liyang.bus.util.IslandNotificationHelper
-import com.liyang.bus.util.NotificationHelper
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.symbol.Info
-import top.yukonga.miuix.kmp.icon.symbol.Settings
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
-import top.yukonga.miuix.kmp.symbol.Symbol
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 
@@ -39,18 +33,19 @@ data class SettingsUiState(
     val notifyFloat: Boolean = true,
     val notifyToast: Boolean = true,
     val vibrateLong: Boolean = false,
-    val reminderThreshold: Int = 1,
+    val keepalive: Boolean = false,
 )
 
 /** 设置页回调（MainActivity 实现：写 prefs + 权限引导 + 实战预览） */
 data class SettingsCallbacks(
     val onIslandToggle: (Boolean) -> Unit,
+    val onKeepaliveToggle: (Boolean) -> Unit,
+    val onBatteryOptimizationClick: () -> Unit,
     val onIslandDismissModePick: (String) -> Unit,
     val onBarToggle: (Boolean) -> Unit,
     val onFloatToggle: (Boolean) -> Unit,
     val onToastToggle: (Boolean) -> Unit,
     val onVibrateLongToggle: (Boolean) -> Unit,
-    val onThresholdPick: (Int) -> Unit,
 )
 
 private val IslandDismissModes = listOf(
@@ -59,11 +54,10 @@ private val IslandDismissModes = listOf(
     "manual" to "手动收起",
 )
 
-private val ThresholdOptions = listOf("1站", "2站", "3站")
-
 /**
- * 设置 Tab（第 3 页）：参考「您是哪位领导」通知设置——
- * 到站提醒分四种通知渠道（超级岛/悬浮窗/通知栏/Toast）独立开关 + 提醒提前量 + 关于。
+ * 设置 Tab（第 2 页）：参考「您是哪位领导」通知设置——
+ * 到站提醒分四种通知渠道（超级岛/悬浮窗/通知栏/Toast）独立开关 + 长震动 + 关于。
+ * "提醒模式 / 提前几站 / 目标站点"统一在 线路详情→点站点 的提醒弹窗里设置（单一来源，避免冲突）。
  */
 @Composable
 fun SettingsTab(
@@ -85,6 +79,37 @@ fun SettingsTab(
             bottom = padding.calculateBottomPadding() + 88.dp,
         ),
     ) {
+        item(key = "sec-keepalive") {
+            Text(
+                text = "保活机制",
+                style = MiuixTheme.textStyles.footnote1,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.padding(start = 20.dp, top = 8.dp, bottom = 2.dp),
+            )
+        }
+
+        item(key = "card-keepalive") {
+            Card(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 12.dp),
+            ) {
+                SwitchPreference(
+                    title = "保活机制",
+                    summary = "后台常驻，息屏/锁屏时仍能触发到站提醒；开启后通知栏会常驻一条保活通知",
+                    checked = state.keepalive,
+                    onCheckedChange = callbacks.onKeepaliveToggle,
+                )
+                if (state.keepalive) {
+                    ArrowPreference(
+                        title = "忽略电池优化",
+                        summary = "到系统设置允许本应用后台运行，提醒更不易被系统杀",
+                        onClick = callbacks.onBatteryOptimizationClick,
+                    )
+                }
+            }
+        }
+
         item(key = "sec-notify") {
             Text(
                 text = "到站提醒",
@@ -103,7 +128,7 @@ fun SettingsTab(
                 if (state.islandSupported) {
                     SwitchPreference(
                         title = "超级岛通知",
-                        summary = "系统实时活动/超级岛显示到站信息（Android 15+）：小米显示在顶部灵动岛，其他品牌显示为系统实时通知，点击岛本体收起",
+                        summary = "系统实时活动显示到站信息（Android 15+），点击岛本体收起",
                         checked = state.notifyIsland,
                         onCheckedChange = callbacks.onIslandToggle,
                     )
@@ -147,17 +172,6 @@ fun SettingsTab(
                     checked = state.vibrateLong,
                     onCheckedChange = callbacks.onVibrateLongToggle,
                 )
-                val thresholdIndex = (state.reminderThreshold - 1).coerceIn(0, ThresholdOptions.size - 1)
-                GlassDropdownPreference(
-                    title = "提前几站提醒",
-                    items = ThresholdOptions,
-                    selectedIndex = thresholdIndex,
-                    summary = "车辆距所选站点该距离时开始提醒",
-                    backdrop = backdrop,
-                    onSelectedIndexChange = { index ->
-                        callbacks.onThresholdPick(index + 1)
-                    },
-                )
             }
         }
 
@@ -179,14 +193,6 @@ fun SettingsTab(
                 ArrowPreference(
                     title = "关于应用",
                     onClick = { aboutVisible = true },
-                    startAction = {
-                        Symbol(
-                            symbol = MiuixIcons.Symbol.Info,
-                            contentDescription = "关于",
-                            tint = MiuixTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    },
                 )
             }
         }
