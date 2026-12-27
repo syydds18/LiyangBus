@@ -10,7 +10,19 @@ import android.location.LocationManager
  */
 object LocationHelper {
 
-    fun lastKnown(context: Context): Location? = runCatching {
+    /** 调试模拟定位开启时优先返回模拟坐标（来源标识 simulated） */
+    fun lastKnown(context: Context): Location? {
+        SimLocation.get(context)?.let { (simLat, simLon) ->
+            return Location("simulated").apply {
+                latitude = simLat
+                longitude = simLon
+                time = System.currentTimeMillis()
+            }
+        }
+        return realLastKnown(context)
+    }
+
+    private fun realLastKnown(context: Context): Location? = runCatching {
         val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
         for (provider in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
             if (lm.allProviders.contains(provider)) {

@@ -1,26 +1,40 @@
 package com.liyang.bus.ui
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import com.liyang.bus.api.BusApi
 import com.liyang.bus.reminder.ReminderEntry
 import com.liyang.bus.util.NotificationHelper
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
@@ -40,6 +54,11 @@ data class SettingsUiState(
     val vibrateLong: Boolean = false,
     val keepalive: Boolean = false,
     val reminderEntries: List<ReminderEntry> = emptyList(),
+    // 调试模式（关于应用弹窗连点 6 次解锁）
+    val debugMode: Boolean = false,
+    val simEnabled: Boolean = false,
+    val simLabel: String = "",
+    val simCoords: String = "",
 )
 
 /** 设置页回调（MainActivity 实现：写 prefs + 权限引导 + 实战预览） */
@@ -53,6 +72,12 @@ data class SettingsCallbacks(
     val onToastToggle: (Boolean) -> Unit,
     val onVibrateLongToggle: (Boolean) -> Unit,
     val onReminderRemove: (Long) -> Unit = {},
+    // 调试模式 / 模拟定位
+    val onDebugUnlock: () -> Unit = {},
+    val onDebugLock: () -> Unit = {},
+    val onSimToggle: (Boolean) -> Unit = {},
+    val onSimStationPick: (Double, Double, String) -> Unit = { _, _, _ -> },
+    val onSimCoordsApply: (Double, Double) -> Unit = { _, _ -> },
 )
 
 private val IslandDismissModes = listOf(
@@ -76,6 +101,8 @@ fun SettingsTab(
 ) {
     var aboutVisible by remember { mutableStateOf(false) }
     var confirmRemoveId by remember { mutableStateOf<Long?>(null) }
+    var simStationVisible by remember { mutableStateOf(false) }
+    var simCoordVisible by remember { mutableStateOf(false) }
     val confirmEntry = state.reminderEntries.firstOrNull { it.id == confirmRemoveId }
 
     LazyColumn(
@@ -237,11 +264,60 @@ fun SettingsTab(
                 )
             }
         }
+
+        // 调试（关于弹窗连点 6 次解锁后显示）
+        if (state.debugMode) {
+            item(key = "sec-debug") {
+                Text(
+                    text = "调试",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 2.dp),
+                )
+            }
+            item(key = "card-debug") {
+                Card(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp),
+                ) {
+                    SwitchPreference(
+                        title = "模拟当前定位",
+                        summary = "开启后首页附近站点、车上提醒绑车都按模拟坐标计算",
+                        checked = state.simEnabled,
+                        onCheckedChange = callbacks.onSimToggle,
+                    )
+                    if (state.simEnabled) {
+                        ArrowPreference(
+                            title = "模拟站点",
+                            summary = if (state.simLabel.isNotEmpty()) "当前：${state.simLabel}" else "搜索站点，点选后设为模拟位置",
+                            onClick = { simStationVisible = true },
+                        )
+                        ArrowPreference(
+                            title = "自定义坐标",
+                            summary = if (state.simCoords.isNotEmpty()) "当前：${state.simCoords}" else "手动输入经纬度",
+                            onClick = { simCoordVisible = true },
+                        )
+                    }
+                    TextButton(
+                        text = "退出调试模式",
+                        onClick = callbacks.onDebugLock,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp, bottom = 8.dp),
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                    )
+                }
+            }
+        }
     }
 
     if (aboutVisible) {
         val ctx = androidx.compose.ui.platform.LocalContext.current
         val info = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+        // 连点 6 次（1.5 秒窗口内）解锁调试模式
+        var tapCount by remember { mutableIntStateOf(0) }
+        var lastTapAt by remember { mutableLongStateOf(0L) }
         OverlayDialog(
             show = aboutVisible,
             title = "关于溧阳公交",
@@ -251,6 +327,22 @@ fun SettingsTab(
                 text = "版本 v${info.versionName}（${info.versionCode}）\n数据来源：溧行车公交实时数据\n到站提醒支持：超级岛 / 悬浮窗 / 通知栏 / Toast",
                 style = MiuixTheme.textStyles.body2,
                 color = MiuixTheme.colorScheme.onSurfaceSecondary,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        indication = null,
+                        interactionSource = remember { MutableInteractionSource() },
+                    ) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastTapAt > 1500) tapCount = 0
+                        lastTapAt = now
+                        tapCount++
+                        if (tapCount >= 6) {
+                            tapCount = 0
+                            aboutVisible = false
+                            callbacks.onDebugUnlock()
+                        }
+                    },
             )
         }
     }
@@ -279,5 +371,150 @@ fun SettingsTab(
                 colors = ButtonDefaults.textButtonColorsPrimary(),
             )
         }
+    }
+
+    // 调试：模拟站点选择
+    if (state.debugMode && simStationVisible) {
+        SimStationPickerDialog(
+            onDismiss = { simStationVisible = false },
+            onPick = { lat, lon, name ->
+                simStationVisible = false
+                callbacks.onSimStationPick(lat, lon, name)
+            },
+        )
+    }
+
+    // 调试：自定义坐标
+    if (state.debugMode && simCoordVisible) {
+        SimCoordDialog(
+            initialText = state.simCoords,
+            onDismiss = { simCoordVisible = false },
+            onApply = { lat, lon ->
+                simCoordVisible = false
+                callbacks.onSimCoordsApply(lat, lon)
+            },
+        )
+    }
+}
+
+/** 调试：搜索站点设为模拟位置（全量站点表客户端过滤，带坐标） */
+@Composable
+private fun SimStationPickerDialog(
+    onDismiss: () -> Unit,
+    onPick: (Double, Double, String) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<BusApi.StationRow>>(emptyList()) }
+    var searched by remember { mutableStateOf(false) }
+
+    LaunchedEffect(query) {
+        val q = query.trim()
+        if (q.isEmpty()) {
+            results = emptyList()
+            return@LaunchedEffect
+        }
+        delay(300) // 简单防抖
+        results = try {
+            BusApi.searchStations(q)
+        } catch (e: Exception) {
+            emptyList()
+        }
+        searched = true
+    }
+
+    OverlayDialog(
+        show = true,
+        title = "模拟站点",
+        onDismissRequest = onDismiss,
+    ) {
+        TextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = "输入站名",
+            useLabelAsPlaceholder = true,
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        )
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 320.dp),
+        ) {
+            items(results, key = { "${it.id}-${it.direction}" }) { st ->
+                ArrowPreference(
+                    title = st.name,
+                    summary = String.format("%.4f, %.4f", st.lat, st.lng),
+                    onClick = { onPick(st.lat, st.lng, st.name) },
+                )
+            }
+            if (searched && results.isEmpty()) {
+                item {
+                    Text(
+                        text = "未找到相关站点",
+                        style = MiuixTheme.textStyles.body2,
+                        color = MiuixTheme.colorScheme.onSurfaceSecondary,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 调试：手动输入经纬度作为模拟位置 */
+@Composable
+private fun SimCoordDialog(
+    initialText: String,
+    onDismiss: () -> Unit,
+    onApply: (Double, Double) -> Unit,
+) {
+    var text by remember { mutableStateOf(initialText) }
+    var error by remember { mutableStateOf("") }
+    val parts = text.split(",").map { it.trim() }
+    val lat = parts.getOrNull(0)?.toDoubleOrNull()
+    val lon = parts.getOrNull(1)?.toDoubleOrNull()
+
+    OverlayDialog(
+        show = true,
+        title = "自定义坐标",
+        onDismissRequest = onDismiss,
+    ) {
+        TextField(
+            value = text,
+            onValueChange = {
+                text = it
+                error = ""
+            },
+            modifier = Modifier.fillMaxWidth(),
+            label = "纬度, 经度（例：31.5630, 119.4780）",
+            useLabelAsPlaceholder = true,
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        )
+        if (error.isNotEmpty()) {
+            Text(
+                text = error,
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurfaceSecondary,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp, start = 4.dp),
+            )
+        }
+        TextButton(
+            text = "应用",
+            onClick = {
+                if (lat == null || lon == null || lat !in -90.0..90.0 || lon !in -180.0..180.0) {
+                    error = "格式：纬度, 经度（数字，逗号分隔）"
+                    return@TextButton
+                }
+                onApply(lat, lon)
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp),
+            colors = ButtonDefaults.textButtonColorsPrimary(),
+        )
     }
 }

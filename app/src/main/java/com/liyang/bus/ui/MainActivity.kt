@@ -3,7 +3,6 @@ package com.liyang.bus.ui
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
@@ -26,7 +25,9 @@ import com.liyang.bus.reminder.ReminderStore
 import com.liyang.bus.service.ArrivalMonitorService
 import com.liyang.bus.util.AppLogger
 import com.liyang.bus.util.IslandNotificationHelper
+import com.liyang.bus.util.LocationHelper
 import com.liyang.bus.util.NotificationHelper
+import com.liyang.bus.util.SimLocation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -187,24 +188,34 @@ class MainActivity : AppCompatActivity() {
     private fun tryLastKnownLocation() {
         lifecycleScope.launch {
             val loc = withContext(Dispatchers.IO) {
-                runCatching {
-                    val lm = getSystemService(LOCATION_SERVICE) as LocationManager
-                    for (provider in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
-                        if (lm.allProviders.contains(provider)) {
-                            lm.getLastKnownLocation(provider)?.let { return@runCatching it }
-                        }
-                    }
-                    null
-                }.getOrNull()
+                LocationHelper.lastKnown(this@MainActivity)
             }
-            if (loc != null) {
+            if (loc != null && loc.provider == "simulated") {
+                lat = loc.latitude
+                lon = loc.longitude
+                setLocationLabel("模拟定位 · ${SimLocation.label(this@MainActivity)}", true)
+            } else if (loc != null) {
                 lat = loc.latitude
                 lon = loc.longitude
                 setLocationLabel("已定位", true)
             } else {
+                // 无真实定位（且模拟已关闭）：回退默认坐标，避免残留上一次的模拟坐标
+                lat = 31.5630
+                lon = 119.4780
                 setLocationLabel("溧阳（默认位置）", false)
             }
             locationResolved = true
+            loadNearby()
+            loadNextBus()
+        }
+    }
+
+    /** 调试模拟定位变更后刷新：直接采用模拟坐标并重载依赖定位的数据 */
+    private fun applySimLocation() {
+        SimLocation.get(this)?.let { (simLat, simLon) ->
+            lat = simLat
+            lon = simLon
+            setLocationLabel("模拟定位 · ${SimLocation.label(this)}", true)
             loadNearby()
             loadNextBus()
         }
@@ -430,6 +441,10 @@ class MainActivity : AppCompatActivity() {
             vibrateLong = p.getBoolean(NotificationHelper.KEY_VIBRATE_LONG, false),
             keepalive = com.liyang.bus.KeepaliveHelper.isEnabled(this),
             reminderEntries = ReminderStore.all(this),
+            debugMode = p.getBoolean(KEY_DEBUG_MODE, false),
+            simEnabled = SimLocation.isEnabled(this),
+            simLabel = SimLocation.label(this),
+            simCoords = SimLocation.coordsText(this),
         )
     }
 
@@ -507,6 +522,40 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         },
+        onDebugUnlock = {
+            prefs().edit().putBoolean(KEY_DEBUG_MODE, true).apply()
+            loadSettingsState()
+            android.widget.Toast.makeText(this, "调试模式已开启", android.widget.Toast.LENGTH_SHORT).show()
+        },
+        onDebugLock = {
+            prefs().edit().putBoolean(KEY_DEBUG_MODE, false).apply()
+            SimLocation.clear(this)
+            loadSettingsState()
+            tryLastKnownLocation()
+            android.widget.Toast.makeText(this, "调试模式已关闭", android.widget.Toast.LENGTH_SHORT).show()
+        },
+        onSimToggle = { on ->
+            if (on) {
+                if (SimLocation.get(this) == null) {
+                    // 尚无模拟坐标：默认溧阳市中心
+                    SimLocation.set(this, 31.5630, 119.4780, "默认位置")
+                }
+            } else {
+                SimLocation.clear(this)
+            }
+            loadSettingsState()
+            if (on) applySimLocation() else tryLastKnownLocation()
+        },
+        onSimStationPick = { lat, lon, name ->
+            SimLocation.set(this, lat, lon, name)
+            loadSettingsState()
+            applySimLocation()
+        },
+        onSimCoordsApply = { lat, lon ->
+            SimLocation.set(this, lat, lon, "自定义坐标")
+            loadSettingsState()
+            applySimLocation()
+        },
     )
 
     /** Android 13+ 通知权限：已授权直接执行，否则发起申请（授权后再次打开开关即可看效果） */
@@ -529,6 +578,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val PREFS_NAME = "ly_bus_prefs"
         private const val KEY_NOTICE_SEEN = "notice_last_seen_id"
+        private const val KEY_DEBUG_MODE = "debug_mode"
     }
 
     private fun prefs() = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)

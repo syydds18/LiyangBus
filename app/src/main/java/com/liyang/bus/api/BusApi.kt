@@ -246,6 +246,14 @@ object BusApi {
         return list
     }
 
+    /** 调试：全量站点表按站名客户端过滤（站点模拟选择器用，最多 30 条） */
+    internal suspend fun searchStations(query: String): List<StationRow> {
+        if (query.isBlank()) return emptyList()
+        val all = allStations()
+        val q = query.trim()
+        return all.filter { it.name.contains(q) }.take(30)
+    }
+
     /** 附近站点：拉全量站点表（~2260）客户端算距离，返回 2.5km 内最近 15 个 */
     suspend fun getNearby(lat: Double, lon: Double): List<StationResult> {
         val all = allStations()
