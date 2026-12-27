@@ -52,7 +52,7 @@ object ReminderStore {
 
     /** 新增或更新（同 lineId+stream 覆盖，id 保持不变），返回写入后的列表 */
     fun upsert(ctx: Context, entry: ReminderEntry): List<ReminderEntry> {
-        val list = all(ctx).filter { it.lineId != entry.lineId || it.stream != entry.stream }
+        val list = all(ctx).filter { it.lineId != entry.lineId || it.stream != entry.stream }.toMutableList()
         list.add(entry)
         save(ctx, list)
         return list

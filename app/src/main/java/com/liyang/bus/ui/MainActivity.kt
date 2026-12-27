@@ -22,6 +22,8 @@ import androidx.lifecycle.lifecycleScope
 import com.liyang.bus.FavoritesManager
 import com.liyang.bus.api.BusApi
 import com.liyang.bus.api.Realtime
+import com.liyang.bus.reminder.ReminderStore
+import com.liyang.bus.service.ArrivalMonitorService
 import com.liyang.bus.util.AppLogger
 import com.liyang.bus.util.IslandNotificationHelper
 import com.liyang.bus.util.NotificationHelper
@@ -171,19 +173,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 读取详情页的到站提醒状态（首页预览卡片用） */
+    /** 读取多路到站提醒列表（首页预览卡片 + 设置页管理列表用） */
     private fun refreshReminderState() {
-        val p = getSharedPreferences(NotificationHelper.PREFS_REMINDER, MODE_PRIVATE)
-        val active = p.getBoolean(NotificationHelper.KEY_ENABLED, false)
-        val line = p.getString(NotificationHelper.KEY_LINE_NAME, "").orEmpty()
-        val site = p.getString(NotificationHelper.KEY_SITE_NAME, "").orEmpty()
+        val entries = ReminderStore.all(this)
+        val first = entries.firstOrNull()
         val detail = when {
-            line.isNotEmpty() && site.isNotEmpty() -> "$line · $site"
-            else -> line.ifEmpty { site }
+            entries.isEmpty() || first == null -> ""
+            entries.size == 1 -> "${first.lineName} · ${first.siteName}"
+            else -> "${first.lineName} · ${first.siteName} 等${entries.size}路"
         }
         uiState.value = uiState.value.copy(
-            reminderActive = active,
-            reminderDetail = if (active) detail.ifEmpty { "到站提醒已开启" } else ""
+            reminderActive = entries.isNotEmpty(),
+            reminderDetail = if (entries.isNotEmpty()) detail else ""
         )
     }
 
@@ -434,6 +435,7 @@ class MainActivity : AppCompatActivity() {
             notifyToast = p.getBoolean(NotificationHelper.KEY_TOAST, true),
             vibrateLong = p.getBoolean(NotificationHelper.KEY_VIBRATE_LONG, false),
             keepalive = com.liyang.bus.KeepaliveHelper.isEnabled(this),
+            reminderEntries = ReminderStore.all(this),
         )
     }
 
@@ -487,6 +489,13 @@ class MainActivity : AppCompatActivity() {
         onKeepaliveToggle = { on ->
             com.liyang.bus.KeepaliveHelper.setEnabled(this, on)
             settingsState.value = settingsState.value.copy(keepalive = on)
+        },
+        onReminderRemove = { id ->
+            ReminderStore.remove(this, id)
+            NotificationHelper.cancelEntryNotifications(this, id)
+            ArrivalMonitorService.sync(this)
+            loadSettingsState()
+            refreshReminderState()
         },
         onBatteryOptimizationClick = {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {

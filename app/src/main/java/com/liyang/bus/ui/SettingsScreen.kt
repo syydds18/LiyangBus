@@ -2,6 +2,7 @@ package com.liyang.bus.ui
 
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -13,9 +14,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
+import com.liyang.bus.reminder.ReminderEntry
+import com.liyang.bus.util.NotificationHelper
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
@@ -34,6 +39,7 @@ data class SettingsUiState(
     val notifyToast: Boolean = true,
     val vibrateLong: Boolean = false,
     val keepalive: Boolean = false,
+    val reminderEntries: List<ReminderEntry> = emptyList(),
 )
 
 /** 设置页回调（MainActivity 实现：写 prefs + 权限引导 + 实战预览） */
@@ -46,6 +52,7 @@ data class SettingsCallbacks(
     val onFloatToggle: (Boolean) -> Unit,
     val onToastToggle: (Boolean) -> Unit,
     val onVibrateLongToggle: (Boolean) -> Unit,
+    val onReminderRemove: (Long) -> Unit = {},
 )
 
 private val IslandDismissModes = listOf(
@@ -68,6 +75,8 @@ fun SettingsTab(
     callbacks: SettingsCallbacks,
 ) {
     var aboutVisible by remember { mutableStateOf(false) }
+    var confirmRemoveId by remember { mutableStateOf<Long?>(null) }
+    val confirmEntry = state.reminderEntries.firstOrNull { it.id == confirmRemoveId }
 
     LazyColumn(
         modifier = Modifier
@@ -79,6 +88,38 @@ fun SettingsTab(
             bottom = padding.calculateBottomPadding() + 88.dp,
         ),
     ) {
+        item(key = "sec-reminders") {
+            Text(
+                text = "到站提醒管理",
+                style = MiuixTheme.textStyles.footnote1,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.padding(start = 20.dp, top = 8.dp, bottom = 2.dp),
+            )
+        }
+
+        item(key = "card-reminders") {
+            Card(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 12.dp),
+            ) {
+                if (state.reminderEntries.isEmpty()) {
+                    ArrowPreference(
+                        title = "暂无到站提醒",
+                        summary = "进线路详情，点铃铛图标并点选目标站点后确定",
+                    )
+                } else {
+                    state.reminderEntries.forEach { entry ->
+                        ArrowPreference(
+                            title = "${entry.lineName}（${if (entry.stream == "1") "回程" else "去程"}）",
+                            summary = "目标：${entry.siteName} · ${NotificationHelper.modeLabel(entry.mode)} · 提前${entry.threshold}站",
+                            onClick = { confirmRemoveId = entry.id },
+                        )
+                    }
+                }
+            }
+        }
+
         item(key = "sec-keepalive") {
             Text(
                 text = "保活机制",
@@ -210,6 +251,32 @@ fun SettingsTab(
                 text = "版本 v${info.versionName}（${info.versionCode}）\n数据来源：溧行车公交实时数据\n到站提醒支持：超级岛 / 悬浮窗 / 通知栏 / Toast",
                 style = MiuixTheme.textStyles.body2,
                 color = MiuixTheme.colorScheme.onSurfaceSecondary,
+            )
+        }
+    }
+
+    if (confirmEntry != null) {
+        OverlayDialog(
+            show = confirmEntry != null,
+            title = "关闭到站提醒",
+            onDismissRequest = { confirmRemoveId = null },
+        ) {
+            Text(
+                text = "关闭 ${confirmEntry.lineName}（${if (confirmEntry.stream == "1") "回程" else "去程"}）的到站提醒？",
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurfaceSecondary,
+            )
+            TextButton(
+                text = "关闭提醒",
+                onClick = {
+                    val id = confirmRemoveId
+                    confirmRemoveId = null
+                    if (id != null) callbacks.onReminderRemove(id)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
+                colors = ButtonDefaults.textButtonColorsPrimary(),
             )
         }
     }

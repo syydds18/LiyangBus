@@ -26,5 +26,7 @@ class BusApp : Application() {
         NotificationHelper.init(this)
         // 保活自检：开关开着但进程被杀后重启 → 恢复保活服务
         KeepaliveService.sync(this)
+        // 到站监听自检：有武装条目但进程被杀后重启 → 恢复监听服务
+        com.liyang.bus.service.ArrivalMonitorService.sync(this)
     }
 }

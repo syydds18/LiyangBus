@@ -118,6 +118,7 @@ fun LineDetailScreen(
     reminderMode: Int,
     onReminderConfigConfirm: (mode: Int, threshold: Int) -> Unit,
     onReminderConfigDismiss: () -> Unit,
+    onReminderOff: () -> Unit,
 ) {
     val info = state.lineInfo
     MiuixPageScaffold(
@@ -319,8 +320,10 @@ fun LineDetailScreen(
             mode = reminderMode,
             targetStationName = state.stations
                 .find { it.siteId == state.selectedSiteId }?.siteName.orEmpty(),
+            hasActive = state.reminderActive,
             onConfirm = onReminderConfigConfirm,
             onDismiss = onReminderConfigDismiss,
+            onOff = onReminderOff,
         )
     }
 }
@@ -739,8 +742,10 @@ private fun ReminderConfigDialog(
     threshold: Int,
     mode: Int,
     targetStationName: String,
+    hasActive: Boolean,
     onConfirm: (mode: Int, threshold: Int) -> Unit,
     onDismiss: () -> Unit,
+    onOff: () -> Unit,
 ) {
     var picked by remember { mutableStateOf(threshold) }
     var pickedMode by remember { mutableStateOf(mode) }
@@ -846,6 +851,18 @@ private fun ReminderConfigDialog(
                     .padding(top = 12.dp),
                 colors = ButtonDefaults.textButtonColorsPrimary(),
             )
+            if (hasActive) {
+                TextButton(
+                    text = "关闭该线路提醒",
+                    onClick = {
+                        onDismiss()
+                        onOff()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                )
+            }
         }
     }
 }

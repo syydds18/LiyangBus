@@ -144,8 +144,11 @@ object KeepaliveHelper {
 
     fun isRunning(ctx: Context): Boolean = KeepaliveService.isRunning(ctx)
 
-    /** 开机自启后按开关状态恢复 */
-    fun onBoot(ctx: Context) = KeepaliveService.sync(ctx)
+    /** 开机自启后按开关状态恢复（保活 + 到站监听） */
+    fun onBoot(ctx: Context) {
+        KeepaliveService.sync(ctx)
+        com.liyang.bus.service.ArrivalMonitorService.sync(ctx)
+    }
 
     /** 当前是否持有"忽略电池优化"豁免（决定 UI 上的提示行） */
     fun isIgnoringBatteryOptimizations(ctx: Context): Boolean {

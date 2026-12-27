@@ -17,9 +17,12 @@ import androidx.core.app.ActivityCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.liyang.bus.FavoritesManager
+import com.liyang.bus.KeepaliveHelper
 import com.liyang.bus.api.BusApi
+import com.liyang.bus.reminder.ReminderEntry
+import com.liyang.bus.reminder.ReminderStore
+import com.liyang.bus.service.ArrivalMonitorService
 import com.liyang.bus.util.AppLogger
-import com.liyang.bus.util.LocationHelper
 import com.liyang.bus.util.NotificationHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -55,13 +58,8 @@ class LineDetailActivity : AppCompatActivity() {
     private var thresholdDialogVisible by mutableStateOf(false)
 
     private var reminderActive by mutableStateOf(false)
-    private var reminderNotified by mutableStateOf(false)   // "还剩 N 站"已提醒
-    private var arrivedNotified by mutableStateOf(false)    // "车已到站"已提醒
     private var reminderThreshold by mutableStateOf(1)
     private var reminderMode by mutableStateOf(NotificationHelper.MODE_WAIT)
-    // 车上模式：绑定"你坐的那辆车"（开启时按定位锁定 carNo，之后只跟踪它）
-    private var boundCarNo = ""
-    private var lastPositions: List<BusApi.BusPosition> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -76,6 +74,12 @@ class LineDetailActivity : AppCompatActivity() {
         val rp = getSharedPreferences(NotificationHelper.PREFS_REMINDER, MODE_PRIVATE)
         reminderThreshold = rp.getInt(NotificationHelper.KEY_THRESHOLD, 1)
         reminderMode = rp.getInt(NotificationHelper.KEY_MODE, NotificationHelper.MODE_WAIT)
+        // 恢复本线路提醒状态（多路提醒存储：lineId+方向 一条；轮询由后台监听服务接管）
+        ReminderStore.byLine(this, lineId, stream)?.let { entry ->
+            reminderActive = true
+            reminderThreshold = entry.threshold
+            reminderMode = entry.mode
+        }
         uiState.value = uiState.value.copy(isFavorite = FavoritesManager.isFavorite(lineId))
 
         setContent {
@@ -99,9 +103,15 @@ class LineDetailActivity : AppCompatActivity() {
                     onStationClick = { siteId ->
                         // 点站点 = 只切换目标站（看车还有多远），不再自动弹提醒弹窗
                         selectedSiteId = siteId
-                        reminderNotified = false
-                        arrivedNotified = false
                         uiState.value = uiState.value.copy(selectedSiteId = siteId)
+                        // 本线路已设提醒且换了目标站：更新条目 + 重置监听服务的提醒锁
+                        val entry = ReminderStore.byLine(this, lineId, stream)
+                        if (entry != null && siteId.isNotEmpty()) {
+                            val siteName = uiState.value.stations
+                                .firstOrNull { it.siteId == siteId }?.siteName.orEmpty()
+                            ReminderStore.upsert(this, entry.copy(siteId = siteId, siteName = siteName))
+                            ArrivalMonitorService.resetEntry(this, entry.id)
+                        }
                         refreshData()
                     },
                     onBannerReminderClick = {
@@ -121,6 +131,7 @@ class LineDetailActivity : AppCompatActivity() {
                     reminderMode = reminderMode,
                     onReminderConfigConfirm = ::onReminderConfigConfirm,
                     onReminderConfigDismiss = { thresholdDialogVisible = false },
+                    onReminderOff = ::offLineReminder,
                 )
             }
         }
@@ -131,7 +142,6 @@ class LineDetailActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        NotificationHelper.cancelNotification(this)
     }
 
     // ==================== 数据加载 ====================
@@ -200,135 +210,23 @@ class LineDetailActivity : AppCompatActivity() {
                 stream = stream,
                 selectedSiteId = selectedSiteId,
             )
-            lastPositions = positions
-
-            // 到站提醒检查（目标站 = 点选的站点：等车=所在站，车上=目的站）
-            if (reminderActive && selectedSiteId.isNotEmpty()) {
-                val target = selectedSiteId.toIntOrNull()
-                val siteName = uiState.value.stations
-                    .firstOrNull { it.siteId == selectedSiteId }?.siteName ?: ""
-                if (target != null) {
-                    if (reminderMode == NotificationHelper.MODE_WAIT) {
-                        // 等车模式：车驶离阈值范围（到站/被后续车取代）后自动重新武装，下一班车接近可再次提醒
-                        if (reminderNotified &&
-                            (nearest == null || nearest.stationsAway > reminderThreshold)
-                        ) {
-                            reminderNotified = false
-                        }
-                        if (nearest != null && !reminderNotified &&
-                            nearest.stationsAway in 1..reminderThreshold
-                        ) {
-                            reminderNotified = true
-                            val distText = formatDistance(nearest.distance)
-                            NotificationHelper.showArrivalNotification(
-                                this@LineDetailActivity, lineName, nearest.stationsAway, distText, siteName,
-                                reminderMode
-                            )
-                            AppLogger.log("Detail", "Arrival notification sent: ${nearest.stationsAway}站 (等车 → $siteName)")
-                        }
-                        // "车已到站"二次提醒：有车辆正位于目标站（客户端 gap==0，服务端 nearest 到站后反而为 null）
-                        val atStop = lastPositions.any { gapToTarget(it, target) == 0 }
-                        if (arrivedNotified && !atStop) arrivedNotified = false
-                        if (atStop && !arrivedNotified) {
-                            arrivedNotified = true
-                            NotificationHelper.showArrivedNotification(
-                                this@LineDetailActivity, lineName, siteName, reminderMode
-                            )
-                            AppLogger.log("Detail", "Arrived notification sent: 车已到站 ($siteName)")
-                        }
-                    } else {
-                        // 车上模式：只跟踪绑定的车（你坐的那辆），不理会其他车
-                        if (boundCarNo.isEmpty()) {
-                            boundCarNo = bindRideBus()
-                        }
-                        val bound = lastPositions.firstOrNull { it.carNo == boundCarNo }
-                        if (bound != null) {
-                            val gap = gapToTarget(bound, target)
-                            if (gap in 1..reminderThreshold && !reminderNotified) {
-                                reminderNotified = true
-                                val distText = formatDistance(busToTargetMeters(bound))
-                                NotificationHelper.showArrivalNotification(
-                                    this@LineDetailActivity, lineName, gap, distText, siteName, reminderMode
-                                )
-                                AppLogger.log("Detail", "Ride notification sent: ${gap}站 (${bound.carNo} → $siteName)")
-                            }
-                            if (gap <= 0 && !arrivedNotified) {
-                                arrivedNotified = true
-                                NotificationHelper.showArrivedNotification(
-                                    this@LineDetailActivity, lineName, siteName, reminderMode
-                                )
-                                AppLogger.log("Detail", "Ride arrived notification: 车已到 $siteName (${bound.carNo})")
-                            }
-                            // 绑定车已驶过目的站：一次性提醒结束
-                            if (gap < 0) {
-                                reminderActive = false
-                                uiState.value = uiState.value.copy(reminderActive = false)
-                                // 同步清持久化状态，否则首页"到站提醒"卡片残留
-                                persistReminderState(false, null)
-                                AppLogger.log("Detail", "Ride reminder finished: ${bound.carNo} passed target")
-                            }
-                        }
-                    }
-                }
-            }
         }
-    }
-
-    // ==================== 提醒辅助 ====================
-
-    /**
-     * 方向感知的"距目标站站数"：0=已到站，>0=还剩 N 站，<0=已驶过。
-     * 与 Realtime.nearest 同约定：stream "0" 车从 orderNo 小端驶来，"1" 从大端驶来。
-     */
-    private fun gapToTarget(p: BusApi.BusPosition, target: Int): Int {
-        val order = p.siteId.toIntOrNull() ?: return Int.MAX_VALUE
-        return if (stream == "0") target - order else order - target
-    }
-
-    private fun busToTargetMeters(p: BusApi.BusPosition): Int {
-        val stations = uiState.value.stations
-        val busSt = stations.firstOrNull { it.siteId == p.siteId } ?: return 0
-        val targetSt = stations.firstOrNull { it.siteId == selectedSiteId } ?: return 0
-        return BusApi.haversine(busSt.lat, busSt.lon, targetSt.lat, targetSt.lon).toInt()
-    }
-
-    /**
-     * 车上模式：绑定"你坐的车" = 离你当前位置最近的站上的车。
-     * 无定位时兜底为最接近目的地的车（旧行为）。
-     */
-    private fun bindRideBus(): String {
-        val positions = lastPositions
-        val target = selectedSiteId.toIntOrNull() ?: return ""
-        if (positions.isEmpty()) {
-            AppLogger.log("Detail", "bindRideBus: 暂无车辆位置，等待下次轮询补绑")
-            return ""
-        }
-        val user = LocationHelper.lastKnown(this)
-        val bound = if (user != null) {
-            val stations = uiState.value.stations
-            positions.minByOrNull { p ->
-                val st = stations.firstOrNull { it.siteId == p.siteId }
-                if (st == null) Double.MAX_VALUE
-                else BusApi.haversine(user.latitude, user.longitude, st.lat, st.lon)
-            }
-        } else {
-            positions.minByOrNull { gapToTarget(it, target) }
-        }
-        val carNo = bound?.carNo ?: ""
-        AppLogger.log("Detail", "bindRideBus: ${if (user != null) "已定位" else "无定位(兜底)"} → bound=$carNo")
-        return carNo
     }
 
     // ==================== 交互 ====================
 
     private fun toggleDirection() {
         stream = if (stream == "0") "1" else "0"
-        reminderNotified = false
-        arrivedNotified = false
-        boundCarNo = ""  // 方向变了车也变了；车上模式激活时由下次轮询重新绑定
+        // 方向切换 = 换了一条提醒记录（lineId+方向）：同步本方向提醒状态
+        val entry = ReminderStore.byLine(this, lineId, stream)
+        reminderActive = entry != null
+        if (entry != null) {
+            reminderThreshold = entry.threshold
+            reminderMode = entry.mode
+        }
         // 已收藏的线路：方向 tab 切换即更新收藏方向（首页色块按此方向取下一班）
         if (FavoritesManager.isFavorite(lineId)) FavoritesManager.setDefaultStream(lineId, stream.toIntOrNull() ?: 0)
-        uiState.value = uiState.value.copy(stream = stream)
+        uiState.value = uiState.value.copy(stream = stream, reminderActive = reminderActive)
         refreshData()
     }
 
@@ -339,7 +237,7 @@ class LineDetailActivity : AppCompatActivity() {
         Toast.makeText(this, if (nowFav) "已收藏" else "已取消收藏", Toast.LENGTH_SHORT).show()
     }
 
-    /** 弹窗"确定"：保存模式+提前量，并直接武装到站提醒（目标站=当前点选的站点） */
+    /** 弹窗"确定"：写入多路提醒存储并拉起后台监听服务（目标站=当前点选的站点） */
     private fun onReminderConfigConfirm(mode: Int, pick: Int) {
         reminderThreshold = pick
         reminderMode = mode
@@ -350,33 +248,47 @@ class LineDetailActivity : AppCompatActivity() {
             .apply()
         thresholdDialogVisible = false
 
-        if (selectedSiteId.isEmpty()) {
+        val site = uiState.value.stations.firstOrNull { it.siteId == selectedSiteId }
+        if (site == null || site.siteId.isEmpty()) {
             Toast.makeText(this, "请先在下方点选一个站点作为提醒目标", Toast.LENGTH_LONG).show()
             return
         }
         reminderActive = true
-        reminderNotified = false
-        arrivedNotified = false
-        if (mode == NotificationHelper.MODE_RIDE) {
-            boundCarNo = bindRideBus()  // 车上模式：锁定你坐的车（无位置数据时下次轮询补绑）
-        } else {
-            boundCarNo = ""
-        }
-        uiState.value = uiState.value.copy(reminderActive = reminderActive)
+        val existing = ReminderStore.byLine(this, lineId, stream)
+        val entry = ReminderEntry(
+            id = existing?.id ?: System.currentTimeMillis(),
+            lineId = lineId,
+            lineName = lineName,
+            stream = stream,
+            siteId = site.siteId,
+            siteName = site.siteName,
+            mode = mode,
+            threshold = pick,
+        )
+        ReminderStore.upsert(this, entry)
+        ArrivalMonitorService.sync(this)
+        ArrivalMonitorService.resetEntry(this, entry.id)
+        uiState.value = uiState.value.copy(reminderActive = true)
         requestReminderPermissions()
-        val siteName = uiState.value.stations
-            .firstOrNull { it.siteId == selectedSiteId }?.siteName ?: "所选站点"
-        persistReminderState(true, siteName)
-        val bindHint = if (mode == NotificationHelper.MODE_RIDE && boundCarNo.isNotEmpty()) {
-            "，已锁定 $boundCarNo"
-        } else ""
         val channels = channelNames()
         val channelHint = if (channels.isEmpty()) "（渠道全关：设置→到站提醒 里至少开一个）" else ""
+        val keepaliveHint = if (!KeepaliveHelper.isEnabled(this)) "（保活未开：设置→保活机制，息屏时提醒更稳）" else ""
         Toast.makeText(
             this,
-            "到站提醒已开启（${NotificationHelper.modeLabel(mode)} · 提前${pick}站 · 目标：$siteName）$bindHint$channelHint",
+            "到站提醒已开启（${NotificationHelper.modeLabel(mode)} · 提前${pick}站 · 目标：${site.siteName}）$channelHint$keepaliveHint",
             Toast.LENGTH_LONG
         ).show()
+    }
+
+    /** 关闭本线路的到站提醒（多路提醒管理入口） */
+    private fun offLineReminder() {
+        val entry = ReminderStore.byLine(this, lineId, stream) ?: return
+        ReminderStore.remove(this, entry.id)
+        NotificationHelper.cancelEntryNotifications(this, entry.id)
+        ArrivalMonitorService.sync(this)
+        reminderActive = false
+        uiState.value = uiState.value.copy(reminderActive = false)
+        Toast.makeText(this, "已关闭 ${lineName} 的到站提醒", Toast.LENGTH_SHORT).show()
     }
 
     private fun channelNames(): List<String> = listOf(
@@ -411,61 +323,6 @@ class LineDetailActivity : AppCompatActivity() {
                 Toast.LENGTH_LONG
             ).show()
         }
-    }
-
-    private fun toggleReminder() {
-        reminderActive = !reminderActive
-        reminderNotified = false
-        arrivedNotified = false
-        if (reminderActive) {
-            // 等车/车上都必须有点选的目标站（等车=所在站，车上=目的站）
-            if (selectedSiteId.isEmpty()) {
-                reminderActive = false
-                persistReminderState(false, null)
-                Toast.makeText(this, "请先在下方点选一个站点作为提醒目标", Toast.LENGTH_LONG).show()
-                uiState.value = uiState.value.copy(reminderActive = reminderActive)
-                return
-            }
-            if (reminderMode == NotificationHelper.MODE_RIDE && boundCarNo.isEmpty()) {
-                boundCarNo = bindRideBus()  // 无位置数据时由轮询补绑
-            }
-            persistReminderState(
-                true,
-                uiState.value.stations.firstOrNull { it.siteId == selectedSiteId }?.siteName ?: "目标站点"
-            )
-            val channels = channelNames()
-
-            if (channels.isEmpty()) {
-                Toast.makeText(
-                    this,
-                    "到站监听已开启，但提醒渠道全部关闭：设置→到站提醒 里打开至少一个渠道",
-                    Toast.LENGTH_LONG
-                ).show()
-            } else {
-                val siteName = uiState.value.stations
-                    .firstOrNull { it.siteId == selectedSiteId }?.siteName ?: "所选站点"
-                Toast.makeText(
-                    this,
-                    "到站提醒已开启（${NotificationHelper.modeLabel(reminderMode)}，${reminderThreshold}站内提醒，目标：$siteName，渠道：${channels.joinToString("、")}）",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
-            requestReminderPermissions()
-        } else {
-            persistReminderState(false, null)
-            Toast.makeText(this, "到站提醒已关闭", Toast.LENGTH_SHORT).show()
-            NotificationHelper.cancelNotification(this)
-        }
-        uiState.value = uiState.value.copy(reminderActive = reminderActive)
-    }
-
-    /** 持久化提醒开启状态（供首页预览卡片读取；纯数据，无 UI） */
-    private fun persistReminderState(enabled: Boolean, siteName: String?) {
-        getSharedPreferences(NotificationHelper.PREFS_REMINDER, MODE_PRIVATE).edit()
-            .putBoolean(NotificationHelper.KEY_ENABLED, enabled)
-            .putString(NotificationHelper.KEY_LINE_NAME, lineName)
-            .also { e -> if (siteName != null) e.putString(NotificationHelper.KEY_SITE_NAME, siteName) }
-            .apply()
     }
 
     private fun showTimetable() {
@@ -557,7 +414,4 @@ class LineDetailActivity : AppCompatActivity() {
             }
         )
     }
-
-    private fun formatDistance(distance: Int): String =
-        if (distance >= 1000) String.format("%.1fkm", distance / 1000.0) else "${distance}m"
 }

@@ -103,6 +103,16 @@
                 android:value="background bus arrival monitoring" />
         </service>
 
+        <!-- 多路到站提醒监听前台服务（specialUse）：逐条轮询武装线路，息屏期间触发提醒 -->
+        <service
+            android:name=".service.ArrivalMonitorService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="bus arrival reminder polling" />
+        </service>
+
         <!-- 开机自启：按开关状态恢复保活（含小米 QUICKBOOT_POWERON） -->
         <receiver
             android:name=".KeepaliveBootReceiver"

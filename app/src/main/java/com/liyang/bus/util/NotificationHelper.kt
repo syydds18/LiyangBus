@@ -28,6 +28,7 @@ object NotificationHelper {
     private const val NOTIFICATION_ID = 1001
     private const val NOTIFICATION_ID_ARRIVED = 1002
     const val ID_KEEPALIVE = 1003
+    const val ID_MONITOR = 1004
 
     const val PREFS_NAME = "ly_bus_prefs"
     const val KEY_ISLAND = "notify_island"
@@ -73,6 +74,33 @@ object NotificationHelper {
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setContentIntent(open)
             .build()
+    }
+
+    /** 到站监听前台通知：多路提醒监听服务运行中，点击回首页 */
+    fun monitorNotification(ctx: Context, lineCount: Int): Notification {
+        val open = PendingIntent.getActivity(
+            ctx, 4,
+            Intent(ctx, com.liyang.bus.ui.MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(ctx, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("溧阳公交")
+            .setContentText(if (lineCount > 1) "正在监听 ${lineCount} 路车到站" else "到站提醒监听中")
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setContentIntent(open)
+            .build()
+    }
+
+    /** 条目通知 ID 基址：与固定 ID（1001-1004）错开，多路提醒互不顶掉；+1 留给"车已到站" */
+    fun notifIdFor(entryId: Long): Int = 10000 + (entryId % 100000).toInt()
+
+    /** 撤掉某个提醒条目发出的两条通知（还剩N站 + 车已到站） */
+    fun cancelEntryNotifications(ctx: Context, entryId: Long) {
+        val base = notifIdFor(entryId)
+        NotificationManagerCompat.from(ctx).cancel(base)
+        NotificationManagerCompat.from(ctx).cancel(base + 1)
     }
 
     fun init(context: Context) {
@@ -162,6 +190,7 @@ object NotificationHelper {
         distance: String,
         stationName: String = "",
         mode: Int = MODE_WAIT,
+        notifId: Int = NOTIFICATION_ID,
     ) {
         val appCtx = context.applicationContext
         val stationInfo = "还剩 ${stationsAway} 站（约 $distance）"
@@ -177,7 +206,7 @@ object NotificationHelper {
             sendFloating(appCtx, lineName, target, stationInfo, ride)
         }
         if (p.getBoolean(KEY_BAR, true) && hasPostPermission(appCtx)) {
-            sendBar(appCtx, lineName, target, stationInfo, ride, longVibrate)
+            sendBar(appCtx, lineName, target, stationInfo, ride, longVibrate, notifId)
         }
         if (p.getBoolean(KEY_ISLAND, false) &&
             IslandNotificationHelper.isSupported(appCtx) && hasPostPermission(appCtx)
@@ -195,6 +224,7 @@ object NotificationHelper {
         lineName: String,
         stationName: String,
         mode: Int = MODE_WAIT,
+        notifId: Int = NOTIFICATION_ID_ARRIVED,
     ) {
         val appCtx = context.applicationContext
         val ride = mode == MODE_RIDE
@@ -231,7 +261,7 @@ object NotificationHelper {
                 .setAutoCancel(true)
                 .setVibrate(if (longVibrate) LONG_VIBRATE else SHORT_VIBRATE)
                 .build()
-            NotificationManagerCompat.from(appCtx).notify(NOTIFICATION_ID_ARRIVED, notification)
+            NotificationManagerCompat.from(appCtx).notify(notifId, notification)
         }
         if (p.getBoolean(KEY_ISLAND, false) &&
             IslandNotificationHelper.isSupported(appCtx) && hasPostPermission(appCtx)
@@ -278,6 +308,7 @@ object NotificationHelper {
         stationInfo: String,
         ride: Boolean = false,
         longVibrate: Boolean = false,
+        notifId: Int = NOTIFICATION_ID,
     ) {
         val text = if (ride) {
             "$lineName 即将到达 $target，$stationInfo，请准备下车"
@@ -292,7 +323,7 @@ object NotificationHelper {
             .setAutoCancel(true)
             .setVibrate(if (longVibrate) LONG_VIBRATE else SHORT_VIBRATE)
             .build()
-        NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
+        NotificationManagerCompat.from(context).notify(notifId, notification)
     }
 
     // ==================== 设置页预览 ====================
